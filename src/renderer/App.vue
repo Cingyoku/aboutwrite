@@ -5,6 +5,7 @@ import ArticleList from './components/ArticleList.vue'
 import WorkSpace from './components/WorkSpace.vue'
 import InspirationView from './components/InspirationView.vue'
 import { toasts, removeToast, toast } from './toast'
+import { dialogs, acceptDialog, dismissDialog, uiConfirm, uiAlert } from './dialog'
 
 const saveError = ref('')
 
@@ -100,9 +101,9 @@ async function applyBackup(parsed) {
     if (!parsed || !Array.isArray(parsed.articles)) throw new Error('不是有效的备份数据（缺少 articles）')
     const pv = store.backupPreview(parsed)
     if (
-      !window.confirm(
+      !(await uiConfirm(
         `导入该备份仅修正备份涉及的内容（同 id 以备份为准，备份独有的补入），导出后新增的文章、灵感与章节将保留不变。\n\n${backupPreviewText(pv)}\n\n确定继续？`
-      )
+      ))
     )
       return
     // 导入前自动快照：导入结果不满意时可从该快照回退
@@ -137,7 +138,7 @@ async function importBackup() {
     try {
       applyBackup(JSON.parse(await file.text()))
     } catch (err) {
-      window.alert('导入失败：' + (err.message || err))
+      uiAlert('导入失败：' + (err.message || err))
     }
   }
   input.click()
@@ -170,9 +171,14 @@ onMounted(() => {
   })
 })
 
-// 任一帮助弹窗（介绍 / Bug 指引 / 意见反馈）打开时 Esc 关闭（挂在 document 上，与编辑器快捷键互不干扰）
+// 任一帮助弹窗（介绍 / Bug 指引 / 意见反馈）打开时 Esc 关闭（挂在 document 上，与编辑器快捷键互不干扰）；
+// 自绘确认 / 提示弹窗（uiConfirm / uiAlert）优先于帮助弹窗响应 Esc（栈顶先关）
 function onModalKey(e) {
   if (e.key !== 'Escape') return
+  if (dialogs.length) {
+    dismissDialog(dialogs[dialogs.length - 1].id)
+    return
+  }
   if (introOpen.value) introOpen.value = false
   else if (bugOpen.value) bugOpen.value = false
   else if (feedbackOpen.value) feedbackOpen.value = false
@@ -222,6 +228,30 @@ onBeforeUnmount(() => {
         <button class="toast-close" @click="removeToast(t.id)">×</button>
       </div>
     </TransitionGroup>
+
+    <!-- 全局确认 / 提示弹窗（uiConfirm / uiAlert）：替代原生 window.confirm / window.alert。
+         原生对话框关闭后会吞掉 WebContents 键盘焦点（输入假死的根源），自绘弹窗焦点留在渲染层，
+         关闭后由 dialog.js 归还给触发前的元素；danger=删除类操作，确定键警示色 -->
+    <Teleport to="body">
+      <div
+        v-for="d in dialogs"
+        :key="d.id"
+        class="modal-mask ui-dialog-mask"
+        @click.self="dismissDialog(d.id)"
+        @keydown.esc="dismissDialog(d.id)"
+      >
+        <div class="ui-dialog" :class="{ danger: d.danger }">
+          <div v-if="d.title" class="ui-dialog-title">{{ d.title }}</div>
+          <div class="ui-dialog-msg">{{ d.message }}</div>
+          <div class="ui-dialog-actions">
+            <button v-if="d.type === 'confirm'" class="btn" @click="dismissDialog(d.id)">{{ d.cancelText }}</button>
+            <button class="btn primary" :class="{ 'btn-danger': d.danger }" :data-dialog-primary="d.id" @click="acceptDialog(d.id)">
+              {{ d.confirmText }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 软件使用介绍弹窗（桌面版菜单「帮助 → 软件介绍」触发）：遮罩层覆盖软件窗口，
          弹窗高度不超过软件可视区，内容超长时内部滚动，始终被软件包裹 -->

@@ -142,4 +142,47 @@ describe('timeline branches', () => {
     expect(tl.segments[1].personLinks.length).toBe(0)
     expect(b.segments[0].personLinks.length).toBe(0)
   })
+
+  it('moveSegmentToMain moves a branch segment into mainline (default after fork)', () => {
+    const b = store.createBranch('a1', 'tl1', 's1')
+    const tl = store.data.articles[0].children.find((c) => c.id === 'tl1')
+    const segId = b.segments[0].id
+    expect(store.moveSegmentToMain('a1', 'tl1', b.id, segId)).toBe(true)
+    // 默认插到分叉点（s1，索引 0）之后；分支少一条
+    expect(tl.segments.map((s) => s.id)).toEqual(['s1', segId, 's2', 's3'])
+    expect(b.segments.map((s) => s.event)).toEqual(['决战'])
+  })
+
+  it('mergeBranchToMain appends the whole branch after fork and keeps the emptied branch', () => {
+    const b = store.createBranch('a1', 'tl1', 's1')
+    const tl = store.data.articles[0].children.find((c) => c.id === 'tl1')
+    expect(store.mergeBranchToMain('a1', 'tl1', b.id)).toBe(true)
+    // 按分支内原顺序插到分叉点（s1）之后
+    expect(tl.segments.map((s) => s.event)).toEqual(['江湖大乱', '张三上山', '决战', '张三上山', '决战'])
+    // 分支保留为空（灰态），可一键删除
+    expect(tl.branches.length).toBe(1)
+    expect(b.segments.length).toBe(0)
+  })
+
+  it('merge/move are blocked when the fork point no longer exists', () => {
+    const b = store.createBranch('a1', 'tl1', 's1')
+    const tl = store.data.articles[0].children.find((c) => c.id === 'tl1')
+    tl.segments = tl.segments.filter((s) => s.id !== 's1')
+    expect(store.moveSegmentToMain('a1', 'tl1', b.id, b.segments[0].id, 0)).toBe(false)
+    expect(store.mergeBranchToMain('a1', 'tl1', b.id)).toBe(false)
+    // 数据不变：分支内容未动，主线未插入
+    expect(b.segments.length).toBe(2)
+  })
+
+  it('undoLastTimelineMove restores the pre-merge state', () => {
+    const b = store.createBranch('a1', 'tl1', 's1')
+    const tl = store.data.articles[0].children.find((c) => c.id === 'tl1')
+    expect(store.mergeBranchToMain('a1', 'tl1', b.id)).toBe(true)
+    expect(tl.segments.length).toBe(5)
+    expect(store.undoLastTimelineMove()).toEqual({ articleId: 'a1', timelineId: 'tl1' })
+    expect(tl.segments.map((s) => s.id)).toEqual(['s1', 's2', 's3'])
+    // 撤销整体替换数组，需重新从 tl 取分支引用
+    const b2 = tl.branches.find((x) => x.id === b.id)
+    expect(b2.segments.map((s) => s.event)).toEqual(['张三上山', '决战'])
+  })
 })

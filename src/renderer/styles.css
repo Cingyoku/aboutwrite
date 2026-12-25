@@ -1405,6 +1405,14 @@ textarea:fullscreen {
 .tl-col.branch.sel .branch-head { color: var(--accent); }
 .tl-col.branch.dim { opacity: 0.45; transition: opacity 0.15s; }
 
+/* 空分支灰态：整条并入主线后保留分支列，可继续推演或一键删除 */
+.tl-col.branch.empty { opacity: 0.55; }
+.tl-col.branch.empty .branch-title { color: var(--muted); }
+
+/* 分支列头可拖拽并入主线：仅分叉点存在且分支非空时呈现抓取光标 */
+.branch-head.mergeable { cursor: grab; }
+.branch-head.mergeable:active { cursor: grabbing; }
+
 .branch-head {
   display: flex;
   align-items: center;
@@ -1440,3 +1448,34 @@ textarea:fullscreen {
 }
 
 .add-seg-btn { align-self: flex-start; }
+
+/* ---------- 全局确认 / 提示弹窗（uiConfirm / uiAlert，替代原生对话框） ---------- */
+/* 遮罩复用 .modal-mask（z-index:50）基础上抬高，盖过普通浮层但不盖 Toast 栈 */
+.ui-dialog-mask { z-index: 120; }
+
+.ui-dialog {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 34px rgba(15, 23, 42, 0.22);
+  width: 480px;
+  max-width: 88vw;
+  padding: 18px 20px 16px;
+}
+
+.ui-dialog-title { font-size: 15px; font-weight: 700; margin-bottom: 8px; }
+
+.ui-dialog-msg {
+  font-size: 14px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.ui-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+
+/* 删除类确认的确定键：警示色，与普通主操作区分 */
+.ui-dialog.danger .btn-primary-solid,
+.ui-dialog.danger .btn.primary { background: var(--danger); border-color: var(--danger); }

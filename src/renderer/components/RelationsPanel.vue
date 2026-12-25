@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { store } from '../store'
+import { uiConfirm } from '../dialog'
 import RelationsCard from './RelationsCard.vue'
 
 const props = defineProps({
@@ -15,11 +16,10 @@ function toggle(id) {
   else props.expanded.add(id)
 }
 
-function remove(child) {
-  if (window.confirm(`删除人物关系「${child.title}」？已建立的时间轴关联将一并解除。`)) {
-    props.expanded.delete(child.id)
-    store.removeChild(props.article.id, child.id)
-  }
+async function remove(child) {
+  if (!(await uiConfirm(`删除人物关系「${child.title}」？已建立的时间轴关联将一并解除。`, { danger: true }))) return
+  props.expanded.delete(child.id)
+  store.removeChild(props.article.id, child.id)
 }
 </script>
 

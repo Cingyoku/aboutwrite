@@ -1,6 +1,7 @@
 <script setup>
 import { ref, reactive, computed, watch, nextTick, onMounted } from 'vue'
 import { store, FACTION_COLORS } from '../store'
+import { uiConfirm } from '../dialog'
 
 const props = defineProps({
   article: { type: Object, required: true },
@@ -417,13 +418,12 @@ function savePerson() {
   personEditing.value = false
 }
 
-function removePersonSel() {
+async function removePersonSel() {
   const p = personById(selectedPerson.value)
   if (!p) return
-  if (window.confirm(`删除人物「${p.name}」及其全部关系？相关时间轴关联将一并解除。`)) {
-    store.removePerson(props.article.id, props.rel.id, p.id)
-    clearSel()
-  }
+  if (!(await uiConfirm(`删除人物「${p.name}」及其全部关系？相关时间轴关联将一并解除。`, { danger: true }))) return
+  store.removePerson(props.article.id, props.rel.id, p.id)
+  clearSel()
 }
 
 function selectFaction(f) {
@@ -457,14 +457,13 @@ function commitEditingDrafts() {
   if (factionEditing.value) saveFaction()
 }
 
-function removeFactionSel() {
+async function removeFactionSel() {
   const f = factionById(factionView.value)
   if (!f) return
-  if (window.confirm(`删除阵营「${f.name}」？该阵营下的人物将变为无阵营，人物本身保留。`)) {
-    store.removeFaction(props.article.id, props.rel.id, f.id)
-    factionView.value = null
-    factionEditing.value = false
-  }
+  if (!(await uiConfirm(`删除阵营「${f.name}」？该阵营下的人物将变为无阵营，人物本身保留。`, { danger: true }))) return
+  store.removeFaction(props.article.id, props.rel.id, f.id)
+  factionView.value = null
+  factionEditing.value = false
 }
 
 function confirmEdge() {
@@ -506,8 +505,9 @@ function saveEdge() {
   clearSel()
 }
 
-function removeEdgeSel() {
-  if (selectedEdge.value && window.confirm('删除该关系？')) {
+async function removeEdgeSel() {
+  if (selectedEdge.value && !(await uiConfirm('删除该关系？', { danger: true }))) return
+  if (selectedEdge.value) {
     store.removeEdge(props.article.id, props.rel.id, selectedEdge.value)
   }
   clearSel()

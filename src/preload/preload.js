@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   importBackupDialog: () => ipcRenderer.invoke('backup:import-dialog'),
   // 渲染进程错误写入本地日志
   logFromRenderer: (msg) => ipcRenderer.send('renderer:log', msg),
+  // 键盘焦点兜底：渲染层检测到 WebContents 失去系统键盘焦点（系统对话框 / Alt+Tab 遗留）时请求归还
+  requestFocus: () => ipcRenderer.send('renderer:request-focus'),
   // 意见反馈弹窗「复制邮箱」：经主进程写入系统剪贴板
   copyText: (text) => ipcRenderer.invoke('clipboard:write-text', text),
   // 渲染层看门狗检测到超长阻塞（>60s）时上报，主进程弹原生对话框引导重载 / 重启

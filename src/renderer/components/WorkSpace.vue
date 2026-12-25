@@ -21,6 +21,7 @@ import {
 import DocPanel from './DocPanel.vue'
 import RelationsPanel from './RelationsPanel.vue'
 import TimelinePanel from './TimelinePanel.vue'
+import { uiAlert } from '../dialog'
 
 const article = computed(() => store.current)
 
@@ -141,10 +142,6 @@ function toggleIndent() {
   store.updateDocFormat(article.value.id, { indent: !article.value.docFormat.indent })
 }
 
-function toggleTypewriter() {
-  store.updateDocFormat(article.value.id, { typewriter: !article.value.docFormat.typewriter })
-}
-
 function setFontSize(s) {
   store.updateDocFormat(article.value.id, { fontSize: s })
 }
@@ -173,7 +170,7 @@ onBeforeUnmount(() => {
 function applyCmd(cmd) {
   const sel = document.getSelection()
   if (!sel || sel.isCollapsed || !sel.rangeCount) {
-    window.alert('请先在章节文本中选中要设置格式的内容')
+    uiAlert('请先在章节文本中选中要设置格式的内容')
     return
   }
   document.execCommand(cmd, false, null)
@@ -253,11 +250,11 @@ async function doArticleExport() {
       await saveFile(files[0].name, files[0].data, files[0].mime)
     } else if (files.length > 1) {
       const res = await saveFiles(files)
-      if (res?.saved && res.paths?.length) window.alert(`已导出 ${res.paths.length} 个文件到：${res.folder}`)
+      if (res?.saved && res.paths?.length) uiAlert(`已导出 ${res.paths.length} 个文件到：${res.folder}`)
     }
     showExport.value = false
   } catch (err) {
-    window.alert('导出失败：' + (err.message || err))
+    uiAlert('导出失败：' + (err.message || err))
   } finally {
     exporting.value = false
   }
@@ -291,17 +288,17 @@ function handleImportFile(file) {
         importCsv(text)
       }
     } catch (err) {
-      window.alert('导入失败：' + (err.message || err))
+      uiAlert('导入失败：' + (err.message || err))
     }
   }
-  reader.onerror = () => window.alert('导入失败：无法读取文件')
+  reader.onerror = () => uiAlert('导入失败：无法读取文件')
   reader.readAsText(file, 'utf-8')
 }
 
 function scrollToChild(childId, message) {
   expanded.add(childId)
   scrollChild(childId)
-  window.alert(message)
+  uiAlert(message)
 }
 
 function importSvg(text) {
@@ -309,7 +306,11 @@ function importSvg(text) {
   const rel = parseRelationsSvg(text)
   if (rel && rel.persons.length) {
     const child = store.importRelations(article.value.id, rel)
-    if (child) scrollToChild(child.id, `导入完成：${rel.persons.length} 个人物，${rel.edges.length} 条关系`)
+    if (child) {
+      // 暗线以虚线呈现但携带的暗线属性不可读时（旧版混合导出等），提示暗线信息将缺失
+      const darkWarn = rel.darkMissing ? '；该文件暗线信息将显示为普通关系' : ''
+      scrollToChild(child.id, `导入完成：${rel.persons.length} 个人物，${rel.edges.length} 条关系${darkWarn}`)
+    }
     return
   }
   const groups = parseTimelineSvg(text)
@@ -564,14 +565,6 @@ watch(
         <span class="side-label">文本格式</span>
         <button class="side-item" :class="{ on: article.docFormat.indent }" @click="toggleIndent">
           首行缩进
-        </button>
-        <button
-          class="side-item"
-          :class="{ on: article.docFormat.typewriter }"
-          title="打字机模式：光标行自动保持居中（滚轮翻看时暂停，点击正文恢复）"
-          @click="toggleTypewriter"
-        >
-          打字机
         </button>
         <button
           class="side-item"

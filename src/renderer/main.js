@@ -49,6 +49,18 @@ window.addEventListener('focus', () => {
   }, 100)
 })
 
+// ---------- 系统级失焦兜底（永久保留的安全网） ----------
+// 系统对话框 / Alt+Tab / 第三方弹窗等遗留的 WebContents 键盘焦点丢失：鼠标正常、键盘无响应。
+// mousedown 捕获阶段检测 document.hasFocus()=false 时请求主进程归还键盘焦点，
+// 点击任意界面元素即自动恢复打字，无需重启软件
+window.addEventListener(
+  'mousedown',
+  () => {
+    if (!document.hasFocus()) window.electronAPI?.requestFocus?.()
+  },
+  true
+)
+
 // 全局错误出口：写主进程日志（userData/logs/app.log）+ 界面 Toast 提示。
 // 只在这里注册 window error / unhandledrejection 监听，避免与组件内重复记录同一错误
 // 错误提示统一用友好文案 + 操作按钮，避免原生报错吓到用户；完整报错进详情与剪贴板

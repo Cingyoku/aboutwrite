@@ -2,6 +2,7 @@
 import { ref, reactive, computed } from 'vue'
 import { store, countWords } from '../store'
 import { exportChapters } from '../export'
+import { uiConfirm, uiAlert } from '../dialog'
 import RichEditor from './RichEditor.vue'
 import DocEmptyGuide from './DocEmptyGuide.vue'
 
@@ -29,12 +30,11 @@ function closeCard() {
   emit('close-doc')
 }
 
-function remove(child) {
-  if (window.confirm(`删除章节「${child.title || '未命名'}」？已建立的时间轴关联将一并解除。`)) {
-    props.expanded.delete(child.id)
-    store.removeChild(props.article.id, child.id)
-    if (child.id === props.activeDocId) emit('close-doc')
-  }
+async function remove(child) {
+  if (!(await uiConfirm(`删除章节「${child.title || '未命名'}」？已建立的时间轴关联将一并解除。`, { danger: true }))) return
+  props.expanded.delete(child.id)
+  store.removeChild(props.article.id, child.id)
+  if (child.id === props.activeDocId) emit('close-doc')
 }
 
 const scope = ref('all')
@@ -52,7 +52,7 @@ async function doExport() {
   if (scope.value === 'pick') {
     list = allDocs.value.filter((d) => picked.has(d.id))
     if (!list.length) {
-      window.alert('请至少勾选一个章节')
+      uiAlert('请至少勾选一个章节')
       return
     }
   }
@@ -62,7 +62,7 @@ async function doExport() {
     await exportChapters(list, format.value, baseName, props.article.docFormat)
     emit('close-export')
   } catch (err) {
-    window.alert('导出失败：' + (err.message || err))
+    uiAlert('导出失败：' + (err.message || err))
   } finally {
     exporting.value = false
   }

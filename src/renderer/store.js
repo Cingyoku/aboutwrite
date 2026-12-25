@@ -190,7 +190,8 @@ function normalizeArticle(a) {
   a.children ||= []
   if (!a.docFormat || typeof a.docFormat !== 'object') a.docFormat = {}
   if (typeof a.docFormat.indent !== 'boolean') a.docFormat.indent = true
-  if (typeof a.docFormat.typewriter !== 'boolean') a.docFormat.typewriter = true
+  // 打字机模式永久开启：历史数据中手动关闭过的文章也强制恢复
+  a.docFormat.typewriter = true
   if (!FONT_SIZES.includes(a.docFormat.fontSize)) a.docFormat.fontSize = 16
   for (const c of a.children) normalizeChild(c)
   pruneArticleReferences(a)
@@ -628,7 +629,8 @@ export const store = reactive({
     const a = this.data.articles.find((x) => x.id === articleId)
     if (!a) return
     if (typeof patch.indent === 'boolean') a.docFormat.indent = patch.indent
-    if (typeof patch.typewriter === 'boolean') a.docFormat.typewriter = patch.typewriter
+    // 打字机模式永久开启：不再接受关闭（面板按键已移除）
+    a.docFormat.typewriter = true
     if (FONT_SIZES.includes(patch.fontSize)) a.docFormat.fontSize = patch.fontSize
     this.touch()
   },
@@ -680,6 +682,93 @@ export const store = reactive({
     const [item] = t.segs.splice(from, 1)
     t.segs.splice(Math.max(0, Math.min(to, t.segs.length)), 0, item)
     this.touch()
+  },
+
+  // ---------- 分支并入主线 ----------
+  // 拖移并入撤销栈：操作前快照整条时间轴（主线 + 分支），Ctrl+Z 回退到拖移之前的状态。
+  // 仅栈式保留最近若干次，不落盘，应用重启后清空
+  tlUndoStacks: new Map(),
+  tlUndoOrder: [],
+
+  pushTlUndo(articleId, timelineId) {
+    const a = this.data.articles.find((x) => x.id === articleId)
+    const tl = a?.children.find((c) => c.id === timelineId && c.type === 'timeline')
+    if (!tl) return
+    const key = articleId + ':' + timelineId
+    if (!this.tlUndoStacks.has(key)) {
+      this.tlUndoStacks.set(key, [])
+      this.tlUndoOrder.push(key)
+    }
+    const stack = this.tlUndoStacks.get(key)
+    stack.push(JSON.parse(JSON.stringify({ segments: tl.segments, branches: tl.branches || [] })))
+    if (stack.length > 30) stack.shift()
+  },
+
+  undoLastTimelineMove() {
+    while (this.tlUndoOrder.length) {
+      const key = this.tlUndoOrder[this.tlUndoOrder.length - 1]
+      const stack = this.tlUndoStacks.get(key)
+      const snap = stack?.pop()
+      if (!snap) {
+        this.tlUndoOrder.pop()
+        this.tlUndoStacks.delete(key)
+        continue
+      }
+      const cut = key.indexOf(':')
+      const articleId = key.slice(0, cut)
+      const timelineId = key.slice(cut + 1)
+      const a = this.data.articles.find((x) => x.id === articleId)
+      const tl = a?.children.find((c) => c.id === timelineId && c.type === 'timeline')
+      if (!tl) {
+        this.tlUndoOrder.pop()
+        this.tlUndoStacks.delete(key)
+        continue
+      }
+      tl.segments = snap.segments
+      tl.branches = snap.branches
+      this.touch()
+      return { articleId, timelineId }
+    }
+    return null
+  },
+
+  // 分支并入前置校验：分叉点已删除时禁止并入主线（用户规则：任何位置均不并入）
+  branchForkLive(tl, branch) {
+    return !!branch?.fromSegId && (tl.segments || []).some((s) => s.id === branch.fromSegId)
+  },
+
+  // 单文段移入主线：targetIndex 为主线插入位（null = 分叉点之后默认位）
+  moveSegmentToMain(articleId, timelineId, branchId, segmentId, targetIndex = null) {
+    const a = this.data.articles.find((x) => x.id === articleId)
+    const tl = a?.children.find((c) => c.id === timelineId && c.type === 'timeline')
+    const b = tl?.branches?.find((x) => x.id === branchId)
+    if (!tl || !b) return false
+    if (!this.branchForkLive(tl, b)) return false
+    const idx = b.segments.findIndex((s) => s.id === segmentId)
+    if (idx < 0) return false
+    this.pushTlUndo(articleId, timelineId)
+    const [seg] = b.segments.splice(idx, 1)
+    const at =
+      targetIndex == null ? tl.segments.findIndex((s) => s.id === b.fromSegId) + 1 : Math.max(0, Math.min(targetIndex, tl.segments.length))
+    tl.segments.splice(at, 0, seg)
+    this.touch()
+    return true
+  },
+
+  // 整条分支并入主线：按分支内原顺序插到分叉点之后；分支保留为空（灰态），可手动删除
+  mergeBranchToMain(articleId, timelineId, branchId) {
+    const a = this.data.articles.find((x) => x.id === articleId)
+    const tl = a?.children.find((c) => c.id === timelineId && c.type === 'timeline')
+    const b = tl?.branches?.find((x) => x.id === branchId)
+    if (!tl || !b) return false
+    if (!this.branchForkLive(tl, b)) return false
+    if (!b.segments.length) return false
+    this.pushTlUndo(articleId, timelineId)
+    const forkIdx = tl.segments.findIndex((s) => s.id === b.fromSegId)
+    const moved = b.segments.splice(0, b.segments.length)
+    tl.segments.splice(forkIdx + 1, 0, ...moved)
+    this.touch()
+    return true
   },
 
   // 剧情推演分支：深拷贝主线分叉点之后的文段（不含分叉点本身）生成平级分支线。
@@ -958,7 +1047,16 @@ export const store = reactive({
       const from = personByName.get(e.from)
       const to = personByName.get(e.to)
       if (!from || !to || from === to) continue
-      child.edges.push({ id: uid(), from, to, label: e.label || '' })
+      // 暗线状态 / 行内批注 / 揭示引用随导入还原；revealRef 结构校验由 normalize 兜底
+      child.edges.push({
+        id: uid(),
+        from,
+        to,
+        label: e.label || '',
+        isHidden: !!e.hidden,
+        secretNote: e.secret || '',
+        revealRef: e.revealRef || null
+      })
     }
     a.children.push(child)
     a.updatedAt = Date.now()
@@ -966,17 +1064,21 @@ export const store = reactive({
     return child
   },
 
-  // 导入时间轴：[{ title, segments: [{time,event,desc,docs:[章节标题],persons:['关系图 / 人物名'|'关系图']}] }]
+  // 导入时间轴：[{ title, segments, branches? }]
+  // segments 条目新版字段：docIds（章节 ID，导出时随「章节 ID」列 / SVG 元数据携带）、
+  // personRefs（{relationsId, personId}，随 SVG 元数据携带）；旧版仅有 docs/persons 显示名
   importTimeline(articleId, groups, baseTitle = '时间轴') {
     const a = this.data.articles.find((x) => x.id === articleId)
     if (!a || !groups.length) return []
-    const docByName = new Map(a.children.filter((c) => c.type === 'doc').map((c) => [c.title, c.id]))
+    const docs = a.children.filter((c) => c.type === 'doc')
+    const docIds = new Set(docs.map((c) => c.id))
+    const docByName = new Map(docs.map((c) => [c.title, c.id]))
+    const relById = new Map(a.children.filter((c) => c.type === 'relations').map((c) => [c.id, c]))
     // 关联人物按关系图标题匹配：精确名之外兼容历史导出格式（带 / 不带「导入的」前缀），
     // 保证新旧备份导入时都能恢复时间轴与人物关系的原有关联
-    const relsOf = () => a.children.filter((c) => c.type === 'relations')
     const findRelations = (name) => {
       if (!name) return null
-      const rels = relsOf()
+      const rels = a.children.filter((c) => c.type === 'relations')
       const plain = name.replace(/^导入的/, '')
       return (
         rels.find((c) => c.title === name) ||
@@ -985,17 +1087,32 @@ export const store = reactive({
         null
       )
     }
-    const created = []
-    for (const g of groups) {
-      const title = groups.length === 1 && g.title === '时间轴' ? baseTitle : g.title
-      const tl = { id: uid(), type: 'timeline', title, segments: [] }
-      for (const s of g.segments) {
-        const seg = { id: uid(), time: s.time, event: s.event, desc: s.desc, docLinks: [], personLinks: [], descHidden: false }
-        for (const dt of s.docs) {
+    // 文段构建：章节优先按 ID 直接关联，ID 失效再按标题匹配兜底；
+    // 人物优先按关系图/人物 ID 引用还原，全部失效时回退显示名匹配
+    const buildSeg = (s) => {
+      const seg = { id: uid(), time: s.time || '', event: s.event || '', desc: s.desc || '', docLinks: [], personLinks: [], descHidden: !!s.descHidden }
+      const idList = Array.isArray(s.docIds) ? s.docIds : []
+      const nameList = Array.isArray(s.docs) ? s.docs : []
+      for (const id of idList) {
+        if (docIds.has(id) && !seg.docLinks.includes(id)) seg.docLinks.push(id)
+      }
+      if (nameList.length) {
+        for (const dt of nameList) {
           const id = docByName.get(dt)
           if (id && !seg.docLinks.includes(id)) seg.docLinks.push(id)
         }
-        for (const pd of s.persons) {
+      }
+      const refs = Array.isArray(s.personRefs) ? s.personRefs : []
+      let refUsed = false
+      for (const ref of refs) {
+        const rel = relById.get(ref?.relationsId)
+        if (rel && (!ref.personId || rel.persons.some((p) => p.id === ref.personId))) {
+          seg.personLinks.push({ relationsId: rel.id, personId: ref.personId || null })
+          refUsed = true
+        }
+      }
+      if (!refUsed) {
+        for (const pd of s.persons || []) {
           // 兼容历史导出分隔符（「/」与「 · 」），按最先出现的分隔符拆分；
           // 人物名本身可包含「/」，取第一个分隔符之后的整段作为人物名
           const cutSlash = pd.indexOf('/')
@@ -1018,7 +1135,26 @@ export const store = reactive({
           const p = rel.persons.find((x) => x.name === personName)
           if (p) seg.personLinks.push({ relationsId: rel.id, personId: p.id })
         }
-        tl.segments.push(seg)
+      }
+      return seg
+    }
+    const created = []
+    for (const g of groups) {
+      const title = groups.length === 1 && g.title === '时间轴' ? baseTitle : g.title
+      const tl = { id: uid(), type: 'timeline', title, segments: [] }
+      if (g.branches?.length) tl.branches = []
+      for (const s of g.segments || []) tl.segments.push(buildSeg(s))
+      for (const b of g.branches || []) {
+        // 分叉点按主线序号重建：越界 / 非法序号 → 无分叉分支（数据保留，不可并入主线）
+        const forkId = Number.isInteger(b.forkIndex) && b.forkIndex >= 0 ? tl.segments[b.forkIndex]?.id || null : null
+        const branch = {
+          id: uid(),
+          title: b.title || 'Branch',
+          fromSegId: forkId,
+          createdAt: Date.now(),
+          segments: (b.segments || []).map(buildSeg)
+        }
+        tl.branches.push(branch)
       }
       a.children.push(tl)
       created.push(tl)

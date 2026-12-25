@@ -130,6 +130,39 @@ describe('relations svg roundtrip', () => {
     expect(parsed.persons[0].note).toBe('备注')
   })
 
+  it('roundtrips dark lines with dashed stroke and data attrs', () => {
+    const relDark = {
+      ...rel,
+      edges: [
+        { id: 'e1', from: 'p1', to: 'p2', label: '师徒', isHidden: true, secretNote: '实为母子', revealRef: { tlId: 'tl1', segId: 's1' } },
+        { id: 'e2', from: 'p2', to: 'p3', label: '同门', isHidden: false, secretNote: '', revealRef: null }
+      ]
+    }
+    const svg = buildRelationsSvg(relDark)
+    expect(svg).toContain('stroke-dasharray')
+    expect(svg).toContain('data-ws-hidden')
+    expect(svg).toContain('data-ws-secret')
+    expect(svg).toContain('data-ws-reveal')
+    const parsed = parseRelationsSvg(svg)
+    expect(parsed.edges[0]).toMatchObject({ from: '张三', to: '李四', label: '师徒', hidden: true, secret: '实为母子' })
+    expect(parsed.edges[0].revealRef).toEqual({ tlId: 'tl1', segId: 's1' })
+    expect(parsed.edges[1].hidden).toBe(false)
+    expect(parsed.darkMissing).toBe(0)
+  })
+
+  it('flags dashed paths without dark attrs as unreadable', () => {
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg">` +
+      `<g><circle cx="100" cy="100" r="22" fill="#f8fafc" stroke="#94a3b8"></circle><text x="100" y="138">张三</text></g>` +
+      `<g><circle cx="200" cy="100" r="22" fill="#f8fafc" stroke="#94a3b8"></circle><text x="200" y="138">李四</text></g>` +
+      `<path d="M 100 100 L 200 100" fill="none" stroke="#9ca3af" stroke-dasharray="6 5" stroke-width="1.6"></path>` +
+      `<text transform="translate(150 95)">师徒</text></svg>`
+    const parsed = parseRelationsSvg(svg)
+    expect(parsed.edges.length).toBe(1)
+    expect(parsed.edges[0].hidden).toBe(true)
+    expect(parsed.darkMissing).toBe(1)
+  })
+
   it('filters non-palette strokes', () => {
     const plainSvg = `<svg xmlns="http://www.w3.org/2000/svg"><g><title>路人</title><circle cx="50" cy="50" r="22" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"></circle><text x="50" y="88">路人</text></g></svg>`
     const parsed = parseRelationsSvg(plainSvg)
@@ -177,5 +210,48 @@ describe('timeline svg roundtrip', () => {
     expect(s2.event).toBe('初雪落长京')
     expect(s2.docs).toEqual([])
     expect(s2.persons).toEqual([])
+  })
+})
+
+describe('timeline svg branch roundtrip', () => {
+  const doc1 = { id: 'd1', type: 'doc', title: '第一章', content: '' }
+  const tl = {
+    title: '主线时间轴',
+    segments: [
+      { id: 's1', time: '一', event: '事件一', desc: '', docLinks: ['d1'], personLinks: [] },
+      { id: 's2', time: '二', event: '事件二', desc: '', docLinks: [], personLinks: [] }
+    ],
+    branches: [
+      {
+        id: 'b1',
+        title: 'IF线',
+        fromSegId: 's1',
+        segments: [{ id: 'bs1', time: '', event: '分支事件', desc: '备选', docLinks: ['d1'], personLinks: [] }]
+      }
+    ]
+  }
+  const article = { children: [doc1] }
+
+  it('embeds metadata and restores branches with fork position', () => {
+    const svg = buildTimelineSvg(tl, article)
+    expect(svg).toContain('<metadata>')
+    const g = parseTimelineSvg(svg)[0]
+    expect(g.title).toBe('主线时间轴')
+    expect(g.segments[0].docIds).toEqual(['d1'])
+    expect(g.segments[0].docs).toEqual(['第一章'])
+    expect(g.branches.length).toBe(1)
+    expect(g.branches[0]).toMatchObject({ title: 'IF线', forkIndex: 0 })
+    expect(g.branches[0].segments[0]).toMatchObject({ event: '分支事件', desc: '备选' })
+    expect(g.branches[0].segments[0].docIds).toEqual(['d1'])
+  })
+
+  it('exports a fork-deleted branch with forkIndex null', () => {
+    const svg = buildTimelineSvg(
+      { ...tl, branches: [{ id: 'b1', title: 'IF线', fromSegId: 'ghost', segments: [] }] },
+      article
+    )
+    const g = parseTimelineSvg(svg)[0]
+    expect(g.branches.length).toBe(1)
+    expect(g.branches[0].forkIndex).toBeNull()
   })
 })

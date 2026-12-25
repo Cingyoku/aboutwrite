@@ -1,6 +1,7 @@
 <script setup>
-import { ref, reactive, computed, watch, nextTick } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { store } from '../store'
+import { uiConfirm } from '../dialog'
 import LinkPicker from './LinkPicker.vue'
 
 const props = defineProps({
@@ -16,8 +17,18 @@ const errors = reactive({})
 const dragOn = reactive({})
 const picker = ref(null)
 
-// 拖拽排序状态：branchId 参与判定，主线与各分支列互不串扰
-const drag = reactive({ active: false, timelineId: null, branchId: null, fromIndex: -1, overIndex: -1, before: false })
+// 拖拽状态：mode='seg' 列内排序 + 分支文段跨列拖入主线；mode='branch' 整条分支并入主线
+const drag = reactive({
+  active: false,
+  mode: 'seg',
+  timelineId: null,
+  branchId: null,
+  srcKind: 'main',
+  segId: null,
+  fromIndex: -1,
+  overIndex: -1,
+  before: false
+})
 
 // ---------- 分支推演：多列视图（主线 + 分支并排），容器滚动条负责浏览 ----------
 const activeBranch = reactive({})
@@ -36,11 +47,10 @@ function toggle(id) {
   else props.expanded.add(id)
 }
 
-function removeTl(tl) {
-  if (window.confirm(`删除时间轴「${tl.title}」及其全部文段与分支？`)) {
-    props.expanded.delete(tl.id)
-    store.removeChild(props.article.id, tl.id)
-  }
+async function removeTl(tl) {
+  if (!(await uiConfirm(`删除时间轴「${tl.title}」及其全部文段与分支？`, { danger: true }))) return
+  props.expanded.delete(tl.id)
+  store.removeChild(props.article.id, tl.id)
 }
 
 function addSegment(tl, branchId = null) {
@@ -92,11 +102,10 @@ function finishEdit(seg) {
   delete draft[seg.id]
 }
 
-function removeSeg(col, seg) {
-  if (window.confirm('删除该文段？')) {
-    finishEdit(seg)
-    store.removeSegment(props.article.id, col.tl.id, seg.id, col.branchId)
-  }
+async function removeSeg(col, seg) {
+  if (!(await uiConfirm('删除该文段？', { danger: true }))) return
+  finishEdit(seg)
+  store.removeSegment(props.article.id, col.tl.id, seg.id, col.branchId)
 }
 
 function toggleDesc(col, seg) {
@@ -120,11 +129,18 @@ function toggleBranchSel(col) {
   activeBranch[col.tl.id] = activeBranch[col.tl.id] === col.branchId ? null : col.branchId
 }
 
-function removeBranchSel(col) {
-  if (window.confirm(`删除分支「${col.branch.title}」及其全部文段？`)) {
-    if (activeBranch[col.tl.id] === col.branchId) activeBranch[col.tl.id] = null
-    store.removeBranch(props.article.id, col.tl.id, col.branchId)
-  }
+async function removeBranchSel(col) {
+  // 空分支一键删除（无需确认），非空分支保留确认
+  if (col.segments.length && !(await uiConfirm(`删除分支「${col.branch.title}」及其全部文段？`, { danger: true }))) return
+  if (activeBranch[col.tl.id] === col.branchId) activeBranch[col.tl.id] = null
+  store.removeBranch(props.article.id, col.tl.id, col.branchId)
+}
+
+// 分支并入主线（按钮）：按原顺序插到分叉点之后，Ctrl+Z 可撤销
+function mergeBranch(col) {
+  if (col.kind !== 'branch') return
+  if (!forkSourceOf(col) || !col.segments.length) return
+  store.mergeBranchToMain(props.article.id, col.tl.id, col.branchId)
 }
 
 // 分支列头来源标注：分叉节点存在则显示「时间 - 事件」，删除后显示失效提示
@@ -137,11 +153,14 @@ function focusForkSource(col) {
   el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
 
-// ---------- 拖拽排序（列内） ----------
+// ---------- 拖拽排序（列内）与跨列并入主线 ----------
 function resetDrag() {
   drag.active = false
+  drag.mode = 'seg'
   drag.timelineId = null
   drag.branchId = null
+  drag.srcKind = 'main'
+  drag.segId = null
   drag.fromIndex = -1
   drag.overIndex = -1
   drag.before = false
@@ -149,13 +168,47 @@ function resetDrag() {
 
 function onDragStart(e, col, index) {
   drag.active = true
+  drag.mode = 'seg'
   drag.timelineId = col.tl.id
   drag.branchId = col.branchId
+  drag.srcKind = col.kind
+  drag.segId = col.segments[index].id
   drag.fromIndex = index
   drag.overIndex = index
   drag.before = true
   e.dataTransfer.effectAllowed = 'move'
   e.dataTransfer.setData('text/plain', col.segments[index].id)
+}
+
+// 分支列头拖拽 = 整条分支并入主线；分叉点已删除或分支为空时不允许发起
+function beginBranchDrag(e, col) {
+  if (col.kind !== 'branch' || !forkSourceOf(col) || !col.segments.length) return
+  drag.active = true
+  drag.mode = 'branch'
+  drag.timelineId = col.tl.id
+  drag.branchId = col.branchId
+  drag.srcKind = 'branch'
+  drag.segId = null
+  drag.fromIndex = -1
+  drag.overIndex = -1
+  drag.before = false
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', col.branchId)
+}
+
+// 跨列并入源判定：分支文段 / 分支列头拖到主线列时返回源分支（分叉点已删除则返回 null，禁止并入）
+function crossMergeSource(tl) {
+  if (!drag.active || drag.timelineId !== tl.id) return null
+  if (drag.mode === 'seg' && drag.srcKind !== 'branch') return null
+  const b = (tl.branches || []).find((x) => x.id === drag.branchId)
+  return b && store.branchForkLive(tl, b) ? b : null
+}
+
+// 当前拖拽是否可落在该列：同列排序，或主线列接收跨列并入
+function dropAllowed(col) {
+  if (!drag.active || drag.timelineId !== col.tl.id) return false
+  if (col.kind === 'main' && crossMergeSource(col.tl)) return true
+  return drag.mode === 'seg' && drag.branchId === col.branchId
 }
 
 function armDrag(e, segId) {
@@ -175,7 +228,7 @@ function onDragEnd(e, segId) {
 }
 
 function onSegDragOver(e, col, index) {
-  if (!drag.active || drag.timelineId !== col.tl.id || drag.branchId !== col.branchId) return
+  if (!dropAllowed(col)) return
   e.preventDefault()
   e.stopPropagation()
   e.dataTransfer.dropEffect = 'move'
@@ -185,7 +238,7 @@ function onSegDragOver(e, col, index) {
 }
 
 function onListDragOver(e, col) {
-  if (!drag.active || drag.timelineId !== col.tl.id || drag.branchId !== col.branchId) return
+  if (!dropAllowed(col)) return
   e.preventDefault()
   drag.overIndex = col.segments.length - 1
   drag.before = false
@@ -201,28 +254,54 @@ function doDrop(col, overIndex, before) {
 }
 
 function onSegDrop(e, col) {
-  if (!drag.active || drag.timelineId !== col.tl.id || drag.branchId !== col.branchId) return
+  if (!dropAllowed(col)) return
   e.preventDefault()
-  doDrop(col, drag.overIndex, drag.before)
+  const src = col.kind === 'main' ? crossMergeSource(col.tl) : null
+  if (src) {
+    // 跨列并入：单文段移入主线指定位置；分支列头拖入 = 整条并入（默认分叉点之后）
+    if (drag.mode === 'branch') {
+      store.mergeBranchToMain(props.article.id, col.tl.id, src.id)
+    } else {
+      const at = drag.before ? drag.overIndex : drag.overIndex + 1
+      store.moveSegmentToMain(props.article.id, col.tl.id, src.id, drag.segId, at)
+    }
+  } else {
+    doDrop(col, drag.overIndex, drag.before)
+  }
   resetDrag()
 }
 
 function onListDrop(e, col) {
-  if (!drag.active || drag.timelineId !== col.tl.id || drag.branchId !== col.branchId) return
+  if (!dropAllowed(col)) return
   e.preventDefault()
-  doDrop(col, col.segments.length - 1, false)
+  const src = col.kind === 'main' ? crossMergeSource(col.tl) : null
+  if (src) {
+    if (drag.mode === 'branch') {
+      store.mergeBranchToMain(props.article.id, col.tl.id, src.id)
+    } else {
+      store.moveSegmentToMain(props.article.id, col.tl.id, src.id, drag.segId, col.segments.length)
+    }
+  } else {
+    doDrop(col, col.segments.length - 1, false)
+  }
   resetDrag()
 }
 
 function indicator(col, i, flag) {
-  return (
-    drag.active &&
-    drag.timelineId === col.tl.id &&
-    drag.branchId === col.branchId &&
-    drag.overIndex === i &&
-    drag.before === flag
-  )
+  if (!dropAllowed(col)) return false
+  return drag.overIndex === i && drag.before === flag
 }
+
+// Ctrl+Z 撤销拖移并入：还原到拖移之前的状态（输入框内文本撤销不受影响）
+function onUndoKeydown(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
+  if (String(e.key).toLowerCase() !== 'z') return
+  const t = e.target
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (store.undoLastTimelineMove()) e.preventDefault()
+}
+onMounted(() => window.addEventListener('keydown', onUndoKeydown))
+onUnmounted(() => window.removeEventListener('keydown', onUndoKeydown))
 
 // ---------- 关联（章节 / 人物） ----------
 function openPicker(col, seg, mode) {
@@ -281,12 +360,21 @@ function personName(relationsId, personId) {
               col.kind,
               {
                 sel: col.kind === 'branch' && activeBranch[col.tl.id] === col.branchId,
-                dim: col.kind === 'branch' && activeBranch[col.tl.id] && activeBranch[col.tl.id] !== col.branchId
+                dim: col.kind === 'branch' && activeBranch[col.tl.id] && activeBranch[col.tl.id] !== col.branchId,
+                empty: col.kind === 'branch' && !col.segments.length
               }
             ]"
           >
-            <!-- 分支列头：标题 / 分叉来源 / 删除 -->
-            <div v-if="col.kind === 'branch'" class="branch-head" @click="toggleBranchSel(col)">
+            <!-- 分支列头：标题 / 分叉来源 / 并入主线 / 删除；列头可拖拽到主线列整条并入 -->
+            <div
+              v-if="col.kind === 'branch'"
+              class="branch-head"
+              :class="{ mergeable: forkSourceOf(col) && col.segments.length }"
+              draggable="true"
+              @dragstart="beginBranchDrag($event, col)"
+              @dragend="resetDrag()"
+              @click="toggleBranchSel(col)"
+            >
               <input
                 v-model="col.branch.title"
                 class="branch-title"
@@ -302,6 +390,14 @@ function personName(relationsId, personId) {
               >
                 ⑂ {{ forkSourceOf(col) ? `${forkSourceOf(col).time || '（无时间）'} - ${forkSourceOf(col).event || '（未填写事件）'}` : '原分叉点已删除' }}
               </span>
+              <button
+                class="btn small"
+                title="整条分支按原顺序并入主线（插到分叉点之后，Ctrl+Z 可撤销）；也可直接把本列头拖到主线列完成并入。分叉点已删除时不可并入"
+                :disabled="!forkSourceOf(col) || !col.segments.length"
+                @click.stop="mergeBranch(col)"
+              >
+                并入主线
+              </button>
               <button class="icon-btn danger" title="删除分支" @click.stop="removeBranchSel(col)">✕</button>
             </div>
 
@@ -326,7 +422,7 @@ function personName(relationsId, personId) {
                   <span
                     v-if="!editing.has(seg.id)"
                     class="seg-handle"
-                    title="拖动调整顺序"
+                    :title="col.kind === 'branch' ? '拖动调整顺序；拖入主线列可移回主线' : '拖动调整顺序'"
                     @mousedown="armDrag($event, seg.id)"
                     @mouseup="disarmDrag($event, seg.id)"
                   >⠿</span>
@@ -416,7 +512,7 @@ function personName(relationsId, personId) {
             </div>
 
             <div v-if="col.segments.length === 0" class="col-empty">
-              {{ col.kind === 'branch' ? '（空分支：从「+ 新建文段」开始推演）' : '暂无文段' }}
+              {{ col.kind === 'branch' ? '（空分支：可继续推演新建文段，或点 ✕ 一键删除）' : '暂无文段' }}
             </div>
             <button class="btn small add-seg-btn" @click="addSegment(col.tl, col.branchId)">+ 新建文段</button>
           </div>

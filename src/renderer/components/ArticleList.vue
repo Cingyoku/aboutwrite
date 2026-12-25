@@ -3,6 +3,7 @@ import { ref, reactive, computed } from 'vue'
 import { store, countWords, backupPreviewText } from '../store'
 import { htmlToPlain, buildArticleRtf, buildInspirationRtf, saveFiles } from '../export'
 import { buildSampleData } from '../sampleData'
+import { uiConfirm, uiAlert } from '../dialog'
 import StatsPanel from './StatsPanel.vue'
 
 const title = ref('')
@@ -15,10 +16,9 @@ function create() {
   title.value = ''
 }
 
-function del(article) {
-  if (window.confirm(`删除文章「${article.title}」？其下全部子项目与文段将一并删除。`)) {
-    store.deleteArticle(article.id)
-  }
+async function del(article) {
+  if (!(await uiConfirm(`删除文章「${article.title}」？其下全部子项目与文段将一并删除。`, { danger: true }))) return
+  store.deleteArticle(article.id)
 }
 
 function createInsp() {
@@ -27,10 +27,9 @@ function createInsp() {
   inspTitle.value = ''
 }
 
-function delInsp(insp) {
-  if (window.confirm(`删除灵感「${insp.title || '未命名灵感'}」？`)) {
-    store.deleteInspiration(insp.id)
-  }
+async function delInsp(insp) {
+  if (!(await uiConfirm(`删除灵感「${insp.title || '未命名灵感'}」？`, { danger: true }))) return
+  store.deleteInspiration(insp.id)
 }
 
 // 批量模式：del=批量删除 / exp=批量导出，二者互斥，进入一个自动退出另一个
@@ -72,13 +71,12 @@ function clearSel() {
   pickedI.clear()
 }
 
-function delPicked() {
+async function delPicked() {
   if (!pickedCount.value) return
-  if (window.confirm(`删除所选的 ${pickedCount.value} 项？文章及其全部子项目与文段将一并删除。`)) {
-    for (const id of pickedA) store.deleteArticle(id)
-    for (const id of pickedI) store.deleteInspiration(id)
-    clearSel()
-  }
+  if (!(await uiConfirm(`删除所选的 ${pickedCount.value} 项？文章及其全部子项目与文段将一并删除。`, { danger: true }))) return
+  for (const id of pickedA) store.deleteArticle(id)
+  for (const id of pickedI) store.deleteInspiration(id)
+  clearSel()
 }
 
 function previewOf(content) {
@@ -112,20 +110,20 @@ async function exportPicked() {
       files.push({ name: `${sanitizeName(i.title || '未命名灵感')}.rtf`, data: buildInspirationRtf(i), mime: 'application/rtf' })
     }
     if (!files.length) {
-      window.alert('所选项目都没有可导出的内容')
+      uiAlert('所选项目都没有可导出的内容')
       return
     }
     const res = await saveFiles(files)
     if (res?.saved && res.paths?.length) {
-      window.alert(`已导出 ${res.paths.length} 个 .rtf 文件到：${res.folder}`)
+      uiAlert(`已导出 ${res.paths.length} 个 .rtf 文件到：${res.folder}`)
       clearSel()
     } else if (res?.canceled) {
       // 用户取消选择文件夹
     } else if (res?.error) {
-      window.alert('导出失败：' + res.error)
+      uiAlert('导出失败：' + res.error)
     }
   } catch (err) {
-    window.alert('导出失败：' + (err.message || err))
+    uiAlert('导出失败：' + (err.message || err))
   } finally {
     exporting.value = false
   }
@@ -196,9 +194,9 @@ function onImportFile(e) {
       }
       const pv = store.backupPreview(parsed)
       if (
-        !window.confirm(
+        !(await uiConfirm(
           `导入该备份仅修正备份涉及的内容（同 id 以备份为准，备份独有的补入），导出后新增的文章、灵感与章节将保留不变。\n\n${backupPreviewText(pv)}\n\n确定继续？`
-        )
+        ))
       )
         return
       // 导入前自动快照：导入结果不满意时可从该快照回退
@@ -230,23 +228,24 @@ function trashTitle(t) {
 
 function restoreTrash(t) {
   const res = store.restoreTrash(t.id)
-  if (!res) window.alert('无法恢复：该子项所属文章已被彻底删除。')
+  if (!res) uiAlert('无法恢复：该子项所属文章已被彻底删除。')
 }
 
-function deleteTrashEntry(t) {
-  if (window.confirm(`彻底删除「${trashTitle(t)}」？此操作不可撤销。`)) store.deleteTrashEntry(t.id)
+async function deleteTrashEntry(t) {
+  if (!(await uiConfirm(`彻底删除「${trashTitle(t)}」？此操作不可撤销。`, { danger: true }))) return
+  store.deleteTrashEntry(t.id)
 }
 
-function emptyTrash() {
+async function emptyTrash() {
   if (!trashEntries.value.length) return
-  if (window.confirm(`清空回收站（${trashEntries.value.length} 项）？此操作不可撤销。`)) store.emptyTrash()
+  if (!(await uiConfirm(`清空回收站（${trashEntries.value.length} 项）？此操作不可撤销。`, { danger: true }))) return
+  store.emptyTrash()
 }
 
 // ---------- 示例作品：一键生成含章节、人物关系与时间轴的样例 ----------
-function loadSample() {
-  if (window.confirm('载入示例作品？将创建一篇含章节、人物关系与时间轴的示例文章，可随时删除。')) {
-    store.loadSample(buildSampleData())
-  }
+async function loadSample() {
+  if (!(await uiConfirm('载入示例作品？将创建一篇含章节、人物关系与时间轴的示例文章，可随时删除。'))) return
+  store.loadSample(buildSampleData())
 }
 
 const backuping = ref(false)

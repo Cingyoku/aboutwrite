@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { store, countWords } from '../store'
+import { uiConfirm } from '../dialog'
 import RichEditor from './RichEditor.vue'
 
 const insp = computed(() => store.currentInspiration)
@@ -15,11 +16,10 @@ function touchTitle() {
   if (insp.value) insp.value.updatedAt = Date.now()
 }
 
-function removeInsp() {
+async function removeInsp() {
   if (!insp.value) return
-  if (window.confirm(`删除灵感「${insp.value.title || '未命名灵感'}」？`)) {
-    store.deleteInspiration(insp.value.id)
-  }
+  if (!(await uiConfirm(`删除灵感「${insp.value.title || '未命名灵感'}」？`, { danger: true }))) return
+  store.deleteInspiration(insp.value.id)
 }
 
 function fmtDate(ts) {

@@ -313,7 +313,8 @@ function chaptersToSections(docs, prefixTitle) {
 }
 
 // 人物关系表格：RTF 与 CSV 共用同一结构，保证两种格式内容一致；
-// 附带人物画布坐标（X/Y 坐标列），导入时可还原人物在关系图中的原有位置
+// 附带人物画布坐标（X/Y 坐标列），导入时可还原人物在关系图中的原有位置；
+// 「暗线」列标明关系线开关状态（是/否），导入时恢复暗线设定
 function relationsRows(rel) {
   const factionNamesOf = (p) =>
     (p.factionIds || (p.factionId ? [p.factionId] : []))
@@ -321,7 +322,7 @@ function relationsRows(rel) {
       .filter(Boolean)
       .join('/')
   const nameOf = (id) => (rel.persons || []).find((p) => p.id === id)?.name || '（未命名）'
-  const headers = ['人物名称', '备注', '人物小传', '阵营', '关系对象', '关系描述', 'X 坐标', 'Y 坐标']
+  const headers = ['人物名称', '备注', '人物小传', '阵营', '关系对象', '关系描述', '暗线', 'X 坐标', 'Y 坐标']
   const rows = []
   for (const p of rel.persons || []) {
     rows.push([
@@ -331,12 +332,13 @@ function relationsRows(rel) {
       factionNamesOf(p),
       '',
       '',
+      '',
       typeof p.x === 'number' ? String(Math.round(p.x)) : '',
       typeof p.y === 'number' ? String(Math.round(p.y)) : ''
     ])
   }
   for (const e of rel.edges || []) {
-    rows.push([nameOf(e.from), '', '', '', nameOf(e.to), e.label || '', '', ''])
+    rows.push([nameOf(e.from), '', '', '', nameOf(e.to), e.label || '', e.isHidden ? '是' : '否', '', ''])
   }
   return { headers, rows }
 }
@@ -480,12 +482,22 @@ export function buildRelationsSvg(rel) {
     ids.forEach((e, i) => {
       const off = ids.length > 1 ? (i - (ids.length - 1) / 2) * SVG_STEP : 0
       const { a, b, label, ang } = svgEdgeGeometry(posOf(e.from), posOf(e.to), off)
+      // 暗线：灰色虚线（与画布呈现一致），并挂 data-* 属性携带 isHidden / secretNote / revealRef，
+      // 导入时据此完整复原；旧版导出（无属性）回退为普通实线
+      const hidden = !!e.isHidden
+      const darkAttrs = hidden
+        ? ` stroke="#9ca3af" stroke-dasharray="6 5" opacity="0.55" data-ws-hidden="1"` +
+          (e.secretNote ? ` data-ws-secret="${escXml(e.secretNote)}"` : '') +
+          (e.revealRef?.tlId && e.revealRef?.segId
+            ? ` data-ws-reveal="${escXml(e.revealRef.tlId + '|' + e.revealRef.segId)}"`
+            : '')
+        : ''
       edgeSvg.push(
-        `<path d="M ${a.x} ${a.y} L ${b.x} ${b.y}" fill="none" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"></path>` // nosemgrep: html-in-template-string
+        `<path d="M ${a.x} ${a.y} L ${b.x} ${b.y}" fill="none"${darkAttrs || ' stroke="#94a3b8"'} stroke-width="1.6" marker-end="url(#arrow)"></path>` // nosemgrep: html-in-template-string
       )
       if (e.label) {
         edgeSvg.push(
-          `<text transform="translate(${label.x} ${label.y}) rotate(${ang})" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#1f2937" stroke="#ffffff" stroke-width="4" paint-order="stroke">${escXml(e.label)}</text>` // nosemgrep: html-in-template-string
+          `<text transform="translate(${label.x} ${label.y}) rotate(${ang})" text-anchor="middle" dominant-baseline="central" font-size="12" fill="${hidden ? '#9ca3af' : '#1f2937'}" stroke="#ffffff" stroke-width="4" paint-order="stroke">${escXml(e.label)}</text>` // nosemgrep: html-in-template-string
         )
         const halfW = e.label.length * 6 + 6
         grow(label.x - halfW, label.y - 9, label.x + halfW, label.y + 9)
@@ -548,15 +560,40 @@ export function buildRelationsSvg(rel) {
   ].join('\n')
 }
 
+// 时间轴文段元数据：章节关联同时携带 ID 与显示名（导入优先按 ID 复原，名称兜底）
+function timelineSegMeta(s, article) {
+  const docTitle = (id) => article?.children.find((c) => c.id === id)?.title || '（已删除）'
+  const personDesc = (l) => {
+    const rel = article?.children.find((c) => c.id === l.relationsId)
+    if (!rel) return '（已删除）'
+    if (!l.personId) return rel.title
+    const p = rel.persons.find((x) => x.id === l.personId)
+    return `${rel.title} · ${p ? p.name || '（未命名）' : '（已删除人物）'}`
+  }
+  return {
+    time: s.time || '',
+    event: s.event || '',
+    desc: s.desc || '',
+    descHidden: !!s.descHidden,
+    docLinks: (s.docLinks || []).slice(),
+    docNames: (s.docLinks || []).map(docTitle),
+    personLinks: (s.personLinks || []).map((l) => ({ relationsId: l.relationsId, personId: l.personId ?? null })),
+    personNames: (s.personLinks || []).map(personDesc)
+  }
+}
+
+// 时间轴 SVG 导出：主线与各分支渲染为并排多列（branch as columns），
+// 并在 <metadata> 内嵌结构化 JSON（章节 ID / 人物关联 / 分支全量数据），
+// 导入时优先读取元数据完整复原；画面文本仅作人工阅读与旧版兼容用途
 export function buildTimelineSvg(tl, article) {
-  const W = 860
+  const COL_W = 640
+  const COL_GAP = 48
   const PAD = 40
-  const spineX = 210
-  const textX = spineX + 26
-  const maxW = W - textX - PAD
+  const spineOff = 110
+  const textOff = spineOff + 26
   const charW = 15
   const lineH = 24
-  const perLine = Math.max(10, Math.floor(maxW / charW))
+  const perLine = Math.max(8, Math.floor((COL_W - textOff - PAD) / charW))
 
   const docTitle = (id) => article?.children.find((c) => c.id === id)?.title || '（已删除）'
   const personDesc = (l) => {
@@ -579,60 +616,99 @@ export function buildTimelineSvg(tl, article) {
     return out
   }
 
-  const segs = (tl.segments || []).map((s, i) => {
-    const lines = wrapByCount(s.event || '（无事件）', perLine)
-    const descLines = s.desc ? wrapByCount(s.desc, perLine) : []
-    const links = []
-    if (s.docLinks?.length) links.push(`关联章节：${s.docLinks.map(docTitle).join('、')}`)
-    if (s.personLinks?.length) links.push(`关联人物：${s.personLinks.map(personDesc).join('、')}`)
-    const linkLines = links.flatMap((l) => wrapByCount(l, perLine))
-    return { s, i, lines, descLines, linkLines }
+  const cols = [
+    { kind: 'main', title: tl.title || '时间轴', segments: tl.segments || [] },
+    ...(tl.branches || []).map((b) => ({ kind: 'branch', title: `⑂ ${b.title || 'Branch'}`, segments: b.segments || [] }))
+  ]
+
+  // 各列独立排版：列宽一致，纵向高度取最高列
+  const laid = cols.map((col) => {
+    let y = PAD + 46
+    const items = (col.segments || []).map((s, i) => {
+      const lines = wrapByCount(s.event || '（无事件）', perLine)
+      const descLines = s.desc ? wrapByCount(s.desc, perLine) : []
+      const links = []
+      if (s.docLinks?.length) links.push(`关联章节：${s.docLinks.map(docTitle).join('、')}`)
+      if (s.personLinks?.length) links.push(`关联人物：${s.personLinks.map(personDesc).join('、')}`)
+      const linkLines = links.flatMap((l) => wrapByCount(l, perLine))
+      const top = y
+      const h = 14 + (lines.length + descLines.length + linkLines.length) * lineH + 22
+      y += h
+      return { s, i, lines, descLines, linkLines, top, h }
+    })
+    return { col, items, bottom: y }
   })
 
-  let y = PAD + 46
-  const items = segs.map(({ s, i, lines, descLines, linkLines }) => {
-    const top = y
-    const h = 14 + (lines.length + descLines.length + linkLines.length) * lineH + 22
-    y += h
-    return { s, i, lines, descLines, linkLines, top, h }
-  })
-  const H = y + PAD
+  const H = Math.max(...laid.map((c) => c.bottom), PAD + 100) + PAD
+  const W = cols.length * COL_W + (cols.length - 1) * COL_GAP
+
+  // 分叉点以主线序号表达（导入按新 id 重建引用）；分叉点已删除时为 null
+  const forkIndexOf = (b) => {
+    const idx = (tl.segments || []).findIndex((s) => s.id === b.fromSegId)
+    return idx >= 0 ? idx : null
+  }
+  const meta = {
+    format: 'writing-studio-timeline',
+    version: 1,
+    title: tl.title || '时间轴',
+    segments: (tl.segments || []).map((s) => timelineSegMeta(s, article)),
+    branches: (tl.branches || []).map((b) => ({
+      title: b.title || 'Branch',
+      forkIndex: forkIndexOf(b),
+      segments: (b.segments || []).map((s) => timelineSegMeta(s, article))
+    }))
+  }
 
   const parts = []
   parts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`) // nosemgrep: html-in-template-string
+  parts.push(`<metadata>${escXml(JSON.stringify(meta))}</metadata>`) // nosemgrep: html-in-template-string
   parts.push(`<rect width="${W}" height="${H}" fill="#ffffff"></rect>`) // nosemgrep: html-in-template-string
-  parts.push(
-    `<text x="${W - PAD}" y="34" text-anchor="end" font-size="18" font-weight="bold" fill="#1f2937">${escXml(tl.title || '时间轴')}</text>` // nosemgrep: html-in-template-string
-  )
-  parts.push(
-    `<line x1="${spineX}" y1="${PAD + 58}" x2="${spineX}" y2="${H - PAD}" stroke="#cbd5e1" stroke-width="2"></line>` // nosemgrep: html-in-template-string
-  )
-  for (const it of items) {
-    const cy = it.top + 12
-    parts.push(`<circle cx="${spineX}" cy="${cy}" r="5" fill="#2563eb"></circle>`) // nosemgrep: html-in-template-string
+  laid.forEach(({ col, items }, ci) => {
+    const colX = ci * (COL_W + COL_GAP)
+    const spineX = colX + spineOff
+    const textX = colX + textOff
+    // 列头：主线为时间轴标题，分支为「⑂ 分支名」
     parts.push(
-      `<text x="${spineX - 16}" y="${cy + 5}" text-anchor="end" font-size="14" fill="#d97706">${escXml(it.s.time || '（无时间）')}</text>` // nosemgrep: html-in-template-string
+      `<text x="${colX}" y="${PAD + 26}" font-size="${col.kind === 'main' ? 18 : 15}" font-weight="bold" fill="${col.kind === 'main' ? '#1f2937' : '#d97706'}">${escXml(col.title)}</text>` // nosemgrep: html-in-template-string
     )
-    let ty = cy + 10
-    for (const l of it.lines) {
-      ty += lineH
+    // 分支列主轴以虚线与主线区分
+    parts.push(
+      `<line x1="${spineX}" y1="${PAD + 40}" x2="${spineX}" y2="${H - PAD}" stroke="#cbd5e1" stroke-width="2"${col.kind === 'branch' ? ' stroke-dasharray="5 4"' : ''}></line>` // nosemgrep: html-in-template-string
+    )
+    for (const it of items) {
+      const cy = it.top + 12
+      parts.push(`<circle cx="${spineX}" cy="${cy}" r="5" fill="#2563eb"></circle>`) // nosemgrep: html-in-template-string
+      // 分叉点标记：主线节点上有分支生出
+      const forked =
+        col.kind === 'main' && (tl.branches || []).some((b) => forkIndexOf(b) === it.i)
+      if (forked)
+        parts.push(
+          `<circle cx="${spineX}" cy="${cy}" r="10" fill="none" stroke="#d97706" stroke-width="1.5"></circle>` // nosemgrep: html-in-template-string
+        )
       parts.push(
-        `<text x="${textX}" y="${ty}" font-size="15" fill="#1f2937">${escXml(l)}</text>` // nosemgrep: html-in-template-string
+        `<text x="${spineX - 16}" y="${cy + 5}" text-anchor="end" font-size="14" fill="#d97706">${escXml(it.s.time || '（无时间）')}</text>` // nosemgrep: html-in-template-string
       )
+      let ty = cy + 10
+      for (const l of it.lines) {
+        ty += lineH
+        parts.push(
+          `<text x="${textX}" y="${ty}" font-size="15" fill="#1f2937">${escXml(l)}</text>` // nosemgrep: html-in-template-string
+        )
+      }
+      for (const l of it.descLines) {
+        ty += lineH
+        parts.push(
+          `<text x="${textX}" y="${ty}" font-size="12" fill="#475569">${escXml(l)}</text>` // nosemgrep: html-in-template-string
+        )
+      }
+      for (const l of it.linkLines) {
+        ty += lineH
+        parts.push(
+          `<text x="${textX}" y="${ty}" font-size="12" fill="#6b7280">${escXml(l)}</text>` // nosemgrep: html-in-template-string
+        )
+      }
     }
-    for (const l of it.descLines) {
-      ty += lineH
-      parts.push(
-        `<text x="${textX}" y="${ty}" font-size="12" fill="#475569">${escXml(l)}</text>` // nosemgrep: html-in-template-string
-      )
-    }
-    for (const l of it.linkLines) {
-      ty += lineH
-      parts.push(
-        `<text x="${textX}" y="${ty}" font-size="12" fill="#6b7280">${escXml(l)}</text>` // nosemgrep: html-in-template-string
-      )
-    }
-  }
+  })
   parts.push('</svg>')
   return parts.join('\n')
 }
@@ -752,14 +828,29 @@ export function timelineToCsv(tl, article) {
     const p = rel.persons.find((x) => x.id === l.personId)
     return `${rel.title} · ${p ? p.name || '（未命名）' : '（已删除人物）'}`
   }
-  const headers = ['时间', '事件', '描述', '关联章节', '关联人物']
-  const rows = (tl.segments || []).map((s) => [
+  // 章节关联同时导出标题（可读）与 ID（可复原）：导入优先按 ID 关联，标题列兜底旧版
+  // 分支以扁平 + 两列式呈现：「所属分支」标明行归属，「分叉点」用 #主线序号 还原 fromSegId
+  const headers = ['时间', '事件', '描述', '关联章节', '关联人物', '所属分支', '分叉点', '章节 ID']
+  const rows = []
+  const rowOf = (s, branch, fork) => [
     s.time || '',
     s.event || '',
     s.desc || '',
     s.docLinks?.length ? s.docLinks.map(docTitle).join('、') : '',
-    s.personLinks?.length ? s.personLinks.map(personDesc).join('、') : ''
-  ])
+    s.personLinks?.length ? s.personLinks.map(personDesc).join('、') : '',
+    branch,
+    fork,
+    s.docLinks?.length ? s.docLinks.join('、') : ''
+  ]
+  const forkOf = (b) => {
+    const idx = (tl.segments || []).findIndex((s) => s.id === b.fromSegId)
+    return idx >= 0 ? `#${idx + 1}` : '（分叉点已删除）'
+  }
+  for (const s of tl.segments || []) rows.push(rowOf(s, '', ''))
+  for (const b of tl.branches || []) {
+    const fork = forkOf(b)
+    for (const s of b.segments || []) rows.push(rowOf(s, b.title || 'Branch', fork))
+  }
   return csvTable(headers, rows)
 }
 
@@ -839,6 +930,7 @@ export function parseRelationsTable(t) {
   const iFac = headerIndex(headers, [/阵营/])
   const iTo = headerIndex(headers, [/关系对象/, /关系人/])
   const iLabel = headerIndex(headers, [/关系描述/, /^关系$/])
+  const iDark = headerIndex(headers, [/暗线/])
   const iX = headerIndex(headers, [/^x\s*坐标$/i])
   const iY = headerIndex(headers, [/^y\s*坐标$/i])
   const persons = []
@@ -865,7 +957,9 @@ export function parseRelationsTable(t) {
       })
     }
     if (to) {
-      edges.push({ from: name, to, label: iLabel >= 0 ? (r[iLabel] || '').trim() : '' })
+      // 暗线列：是 / 暗线 / true 视为暗线，其余（否 / 空 / 旧文件无此列）为普通关系
+      const dark = iDark >= 0 ? /^(是|暗线|true|y)$/i.test(String(r[iDark] || '').trim()) : false
+      edges.push({ from: name, to, label: iLabel >= 0 ? (r[iLabel] || '').trim() : '', hidden: dark })
     }
   }
   return { persons, edges }
@@ -877,36 +971,47 @@ export function parseTimelineTable(t) {
   const iTime = headerIndex(headers, [/时间/, /日期/])
   const iEvent = headerIndex(headers, [/事件/])
   const iDesc = headerIndex(headers, [/描述/])
-  const iDocs = headerIndex(headers, [/章节/])
+  const iDocs = headerIndex(headers, [/关联章节/, /章节(?!\s*id)/i])
+  const iDocIds = headerIndex(headers, [/章节\s*id/i])
   const iPersons = headerIndex(headers, [/人物/])
+  const iBranch = headerIndex(headers, [/所属分支/])
+  const iFork = headerIndex(headers, [/分叉点/])
+  const splitList = (v) =>
+    String(v || '')
+      .split('、')
+      .map((x) => x.trim())
+      .filter(Boolean)
   const groups = new Map()
   for (const r of rows) {
     const event = (iEvent >= 0 ? r[iEvent] || '' : '').trim()
     if (!event) continue
     const tlName = iTl >= 0 ? (r[iTl] || '').trim() : ''
     const key = tlName || '时间轴'
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push({
+    if (!groups.has(key)) groups.set(key, { title: tlName || '时间轴', segments: [], branches: [] })
+    const g = groups.get(key)
+    const seg = {
       time: iTime >= 0 ? (r[iTime] || '').trim() : '',
       event,
       desc: iDesc >= 0 ? (r[iDesc] || '').trim() : '',
-      docs:
-        iDocs >= 0
-          ? String(r[iDocs] || '')
-              .split('、')
-              .map((x) => x.trim())
-              .filter(Boolean)
-          : [],
-      persons:
-        iPersons >= 0
-          ? String(r[iPersons] || '')
-              .split('、')
-              .map((x) => x.trim())
-              .filter(Boolean)
-          : []
-    })
+      docs: iDocs >= 0 ? splitList(r[iDocs]) : [],
+      docIds: iDocIds >= 0 ? splitList(r[iDocIds]) : [],
+      persons: iPersons >= 0 ? splitList(r[iPersons]) : []
+    }
+    const branchName = iBranch >= 0 ? (r[iBranch] || '').trim() : ''
+    if (branchName) {
+      // 分支行：同一分支的多行按「所属分支」聚合；分叉点为 #主线序号（分叉点已删除时为 null）
+      let b = g.branches.find((x) => x.title === branchName)
+      if (!b) {
+        const fm = (iFork >= 0 ? r[iFork] || '' : '').trim().match(/^#(\d+)$/)
+        b = { title: branchName, forkIndex: fm ? Math.max(0, Number(fm[1]) - 1) : null, segments: [] }
+        g.branches.push(b)
+      }
+      b.segments.push(seg)
+    } else {
+      g.segments.push(seg)
+    }
   }
-  return [...groups.entries()].map(([title, segments]) => ({ title, segments }))
+  return [...groups.values()]
 }
 
 // ---------- 导入：SVG 反解析（导出 SVG 的结构化还原） ----------
@@ -966,8 +1071,11 @@ export function parseRelationsSvg(svgText) {
   if (!persons.length) return null
 
   // 边：文档顺序遍历，path 后紧随的 transform 文本即其关系描述；
-  // 端点匹配最近的节点圆心（平行偏移线端点仍各自落在对应圆心附近）
+  // 端点匹配最近的节点圆心（平行偏移线端点仍各自落在对应圆心附近）；
+  // 暗线状态优先按 data-ws-* 属性复原（isHidden / secretNote / revealRef），
+  // 属性缺失时以虚线视觉兜底判定 isHidden；虚线但完全无属性 = 暗线信息不可读（darkMissing 计数，导入方提示）
   const edges = []
+  let darkMissing = 0
   let pending = null
   const nearest = (x, y) => {
     let best = -1
@@ -983,24 +1091,72 @@ export function parseRelationsSvg(svgText) {
   }
   for (const el of doc.querySelectorAll('path, text[transform]')) {
     if (el.tagName === 'path') {
-      const m = /^M\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s+L\s*(-?[\d.]+)[ ,]+(-?[\d.]+)/.exec(el.getAttribute('d') || '')
-      pending = m ? { from: nearest(+m[1], +m[2]), to: nearest(+m[3], +m[4]) } : null
+      const m = (el.getAttribute('d') || '').match(/^M\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s+L\s*(-?[\d.]+)[ ,]+(-?[\d.]+)/)
+      pending = m ? { from: nearest(+m[1], +m[2]), to: nearest(+m[3], +m[4]), el } : null
     } else if (pending) {
       const label = (el.textContent || '').trim()
       if (pending.from >= 0 && pending.to >= 0) {
-        edges.push({ from: persons[pending.from].name, to: persons[pending.to].name, label })
+        const p = pending.el
+        const hasAttrs = p.getAttribute('data-ws-hidden') !== null
+        const dashed = !!p.getAttribute('stroke-dasharray')
+        const hidden = p.getAttribute('data-ws-hidden') === '1' || dashed
+        const reveal = (p.getAttribute('data-ws-reveal') || '').split('|')
+        edges.push({
+          from: persons[pending.from].name,
+          to: persons[pending.to].name,
+          label,
+          hidden,
+          secret: p.getAttribute('data-ws-secret') || '',
+          revealRef: reveal.length === 2 && reveal[0] && reveal[1] ? { tlId: reveal[0], segId: reveal[1] } : null
+        })
+        if (hidden && !hasAttrs) darkMissing++
       }
       pending = null
     }
   }
-  return { persons, edges }
+  return { persons, edges, darkMissing }
 }
 
-// 时间轴 SVG → [{ title, segments }]（一个文件对应一个时间轴）：
-// 段起点为 fill=#2563eb 圆点，段内容按 y 区间归属，颜色区分时间/事件/描述/链接行
+// 时间轴 SVG → [{ title, segments, branches? }]（一个文件对应一个时间轴）：
+// 新版导出在 <metadata> 内嵌结构化 JSON（章节 ID / 人物引用 / 分支全量），优先读取完整复原；
+// 元数据缺失（旧版导出）或损坏时回退视觉结构解析：段起点为 fill=#2563eb 圆点，
+// 段内容按 y 区间归属，颜色区分时间/事件/描述/链接行
 export function parseTimelineSvg(svgText) {
   const doc = parseSvgDoc(svgText)
   if (!doc) return null
+  const metaRaw = doc.querySelector('metadata')?.textContent?.trim()
+  if (metaRaw) {
+    try {
+      const meta = JSON.parse(metaRaw)
+      if (meta && meta.format === 'writing-studio-timeline' && Array.isArray(meta.segments)) {
+        const mapSeg = (s) => ({
+          time: s.time || '',
+          event: s.event || '',
+          desc: s.desc || '',
+          descHidden: !!s.descHidden,
+          docs: Array.isArray(s.docNames) ? s.docNames : [],
+          docIds: Array.isArray(s.docLinks) ? s.docLinks : [],
+          persons: Array.isArray(s.personNames) ? s.personNames : [],
+          personRefs: Array.isArray(s.personLinks) ? s.personLinks : []
+        })
+        return [
+          {
+            title: meta.title || '时间轴',
+            segments: meta.segments.map(mapSeg),
+            branches: (Array.isArray(meta.branches) ? meta.branches : []).map((b) => ({
+              title: b.title || 'Branch',
+              // 分叉点以主线序号表示；null = 分叉点已删除（导入后保留为无分叉分支）
+              forkIndex: Number.isInteger(b?.forkIndex) && b.forkIndex >= 0 ? b.forkIndex : null,
+              segments: (Array.isArray(b?.segments) ? b.segments : []).map(mapSeg)
+            })),
+            fromMeta: true
+          }
+        ]
+      }
+    } catch {
+      // 元数据损坏：回退视觉解析
+    }
+  }
   const allTexts = [...doc.querySelectorAll('text')]
   const title = (allTexts.find((t) => svgNum(t, 'y') === 34)?.textContent || '').trim()
   const marks = [...doc.querySelectorAll('circle')]
