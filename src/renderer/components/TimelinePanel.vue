@@ -502,9 +502,9 @@ function personName(relationsId, personId) {
                     title="点击打开该人物关系"
                     @click="store.focusChild(pl.relationsId, pl.personId)"
                   >
-                    <span class="chip-label">
-                      {{ childTitle(pl.relationsId) }} · {{ pl.personId ? personName(pl.relationsId, pl.personId) : '（整个关系图）' }}
-                    </span>
+                <span class="chip-label">
+                  · {{ pl.personId ? personName(pl.relationsId, pl.personId) : '（整个关系图）' }}
+                </span>
                     <button class="chip-x" title="移除关联" @click.stop="store.removePersonLink(props.article.id, tl.id, seg.id, pi, col.branchId)">×</button>
                   </span>
                 </div>

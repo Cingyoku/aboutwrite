@@ -122,6 +122,18 @@ describe('relations svg roundtrip', () => {
     expect(parsed.edges[0]).toMatchObject({ from: '张三', to: '李四', label: '师徒' })
   })
 
+  it('carries graph title via data-ws-title and restores it', () => {
+    const svg = buildRelationsSvg({ ...rel, title: '人物关系测试用' })
+    expect(svg).toContain('data-ws-title="人物关系测试用"')
+    expect(parseRelationsSvg(svg).title).toBe('人物关系测试用')
+    // 标题含 XML 特殊字符经 escXml 属性转义往返
+    const svgSp = buildRelationsSvg({ ...rel, title: 'A&B<C"' })
+    expect(parseRelationsSvg(svgSp).title).toBe('A&B<C"')
+    // 旧版导出（无 data-ws-title 属性）→ 空标题，导入方回落默认名
+    const legacy = svg.replace(/ data-ws-title="[^"]*"/, '')
+    expect(parseRelationsSvg(legacy).title).toBe('')
+  })
+
   it('parses legacy dot format', () => {
     const oldSvg = `<svg xmlns="http://www.w3.org/2000/svg"><g><title>张三：备注</title><circle cx="100" cy="100" r="22" fill="#f8fafc" stroke="${C1}" stroke-width="1.6"></circle><circle cx="116" cy="84" r="4.5" fill="${C1}" stroke="#ffffff" stroke-width="1"></circle><text x="100" y="138" text-anchor="middle" font-size="13" fill="#1f2937">张三</text></g></svg>`
     const parsed = parseRelationsSvg(oldSvg)

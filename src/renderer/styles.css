@@ -61,6 +61,8 @@ textarea { resize: vertical; }
   white-space: nowrap;
 }
 .btn:hover { background: var(--card-hi); border-color: #9ca3af; }
+/* 禁用态统一置灰（含 hover 不再响应高亮） */
+.btn:disabled, .btn:disabled:hover { opacity: 0.55; cursor: default; background: var(--card); border-color: var(--border-strong); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.08); }
 .btn.primary:disabled { opacity: 0.6; cursor: default; }
@@ -1106,6 +1108,11 @@ textarea:fullscreen {
 }
 .toc-item:hover { background: var(--card-hi); }
 .toc-item.on { border-color: var(--accent-2); background: var(--card-hi); }
+/* 目录拖拽排序：抓取光标 / 拖拽中半透明 / 落点上、下边线指示（与时间轴文段拖拽同视觉） */
+.toc-item[draggable='true'] { cursor: grab; }
+.toc-item.dragging { opacity: 0.5; }
+.toc-item.drop-before { box-shadow: 0 -2px 0 0 var(--accent); border-top-color: var(--accent); }
+.toc-item.drop-after { box-shadow: 0 2px 0 0 var(--accent); border-bottom-color: var(--accent); }
 .toc-title {
   flex: 1;
   min-width: 0;

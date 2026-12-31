@@ -133,6 +133,50 @@ function pickDoc(id) {
   scrollChild(id)
 }
 
+// ---------- 目录拖拽排序：章节顺序 = children 数组位置，拖拽重排章节（不动时间轴 / 关系图子项） ----------
+const tocDrag = reactive({ id: null, overId: null, before: false })
+
+function onTocDragStart(e, d) {
+  tocDrag.id = d.id
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', d.id)
+}
+
+function onTocDragEnd() {
+  tocDrag.id = null
+  tocDrag.overId = null
+  tocDrag.before = false
+}
+
+function onTocDragOver(e, d) {
+  if (!tocDrag.id || tocDrag.id === d.id) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'move'
+  const rect = e.currentTarget.getBoundingClientRect()
+  tocDrag.overId = d.id
+  tocDrag.before = e.clientY < rect.top + rect.height / 2
+}
+
+function onTocDrop(e, d) {
+  if (!tocDrag.id || tocDrag.id === d.id) {
+    onTocDragEnd()
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  const { id: dragId, before: dispBefore } = tocDrag
+  onTocDragEnd()
+  const docs = article.value.children.filter((c) => c.type === 'doc')
+  const di = docs.findIndex((x) => x.id === dragId)
+  const ti = docs.findIndex((x) => x.id === d.id)
+  if (di < 0 || ti < 0) return
+  // 逆序显示时，指示器位于目标「前（显示）」＝ 真实顺序插到目标之后；
+  // moveDoc 的 pos 为移除拖拽项后的章节序位（目标在剩余章节中的索引 ±1）
+  const realBefore = tocDesc.value ? !dispBefore : dispBefore
+  const tRem = ti - (di < ti ? 1 : 0)
+  store.moveDoc(article.value.id, dragId, realBefore ? tRem : tRem + 1)
+}
+
 // 灵感只读预览：内容为富文本 HTML，渲染前必须消毒（备份导入等外部来源可能携带脚本）
 function inspPreview(i) {
   return sanitizeHtml(i.content) || '（暂无内容，可在主页中编辑）'
@@ -305,7 +349,7 @@ function importSvg(text) {
   // 先按人物关系结构解析（节点圆 + 内外圈阵营色 + 名称），失败再按时间轴结构解析
   const rel = parseRelationsSvg(text)
   if (rel && rel.persons.length) {
-    const child = store.importRelations(article.value.id, rel)
+    const child = store.importRelations(article.value.id, rel, rel.title)
     if (child) {
       // 暗线以虚线呈现但携带的暗线属性不可读时（旧版混合导出等），提示暗线信息将缺失
       const darkWarn = rel.darkMissing ? '；该文件暗线信息将显示为普通关系' : ''
@@ -333,7 +377,7 @@ function importCsv(text) {
   if (kind === 'relations') {
     const data = parseRelationsTable(table)
     if (!data || !data.persons.length) throw new Error('未识别到人物（需要「人物名称」表头列）')
-    const child = store.importRelations(article.value.id, data)
+    const child = store.importRelations(article.value.id, data, data.title)
     if (child) scrollToChild(child.id, `导入完成：${data.persons.length} 个人物，${data.edges.length} 条关系`)
   } else {
     const groups = parseTimelineTable(table)
@@ -351,11 +395,10 @@ function startCreate(type) {
   newTitle.value = ''
 }
 
-// 人物关系：点击新建直接创建（默认未命名，标题在卡片内手动填写，可留空），随后在卡片内直接添加人物、阵营
+// 人物关系：点击新建直接创建（默认标题「人物关系」，标题在卡片内修改、不可为空），随后在卡片内直接添加人物、阵营
 function directCreateRelations() {
   const child = store.addChild(article.value.id, 'relations', '')
   if (!child) return
-  child.title = ''
   expanded.add(child.id)
   scrollChild(child.id)
 }
@@ -709,7 +752,7 @@ watch(
         <div class="float-foot">内容为只读预览，编辑请回到主页「我的灵感」。</div>
       </div>
 
-      <!-- 目录浮动面板：汇总章节卡片；「↑↓」一键切换正序 / 逆序显示 -->
+      <!-- 目录浮动面板：汇总章节卡片；「↑↓」一键切换正序 / 逆序显示；条目可拖拽调整章节顺序 -->
       <div v-if="tocOpen && !maximizedKey" class="insp-float">
         <div class="float-head">
           <span class="float-title">目录<span class="count">{{ tocDocs.length }}</span></span>
@@ -731,8 +774,19 @@ watch(
             v-for="d in tocDocs"
             :key="d.id"
             class="toc-item"
-            :class="{ on: docActiveId === d.id }"
+            :class="{
+              on: docActiveId === d.id,
+              dragging: tocDrag.id === d.id,
+              'drop-before': tocDrag.overId === d.id && tocDrag.before,
+              'drop-after': tocDrag.overId === d.id && !tocDrag.before
+            }"
+            draggable="true"
+            title="点击打开章节；按住拖动可调整章节顺序"
             @click="pickDoc(d.id)"
+            @dragstart="onTocDragStart($event, d)"
+            @dragend="onTocDragEnd"
+            @dragover="onTocDragOver($event, d)"
+            @drop="onTocDrop($event, d)"
           >
             <span class="toc-title">{{ d.title || '（未命名）' }}</span>
             <span class="word-badge" :title="`当前章节字数：${countWords(d.content)}`">{{ countWords(d.content) }} 字</span>

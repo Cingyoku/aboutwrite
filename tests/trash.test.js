@@ -47,6 +47,46 @@ describe('trash', () => {
     expect(store.restoreTrash(childEntry.id)).toBeNull()
   })
 
+  it('restores child back to its original position', () => {
+    const a = store.createArticle('宿主')
+    store.addChild(a.id, 'doc', '一')
+    store.addChild(a.id, 'timeline', '时间轴')
+    const c3 = store.addChild(a.id, 'doc', '三')
+    store.removeChild(a.id, c3.id)
+    store.addChild(a.id, 'doc', '四') // 删除期间新增章节占位
+    store.restoreTrash(store.data.trash.find((t) => t.kind === 'child').id)
+    // 插回删除时的原序位 2：[一, 时间轴, 三, 四]
+    expect(a.children.map((c) => c.title)).toEqual(['一', '时间轴', '三', '四'])
+  })
+
+  it('restores timeline and relations children to original position', () => {
+    const a = store.createArticle('宿主')
+    store.addChild(a.id, 'doc', '一')
+    store.addChild(a.id, 'timeline', '时间轴')
+    store.addChild(a.id, 'relations', '关系图')
+    store.removeChild(a.id, a.children[2].id) // 关系图
+    store.removeChild(a.id, a.children[1].id) // 时间轴
+    // 回收站 LIFO：先恢复后删除的时间轴，再恢复关系图，各自回到原序位
+    store.restoreTrash(store.data.trash.find((t) => t.item.title === '时间轴').id)
+    store.restoreTrash(store.data.trash.find((t) => t.item.title === '关系图').id)
+    expect(a.children.map((c) => c.title)).toEqual(['一', '时间轴', '关系图'])
+  })
+
+  it('clamps out-of-range originIndex and falls back to end for legacy entries', () => {
+    const a = store.createArticle('宿主')
+    store.addChild(a.id, 'doc', '一')
+    const c2 = store.addChild(a.id, 'doc', '二')
+    store.removeChild(a.id, c2.id)
+    store.data.trash[0].originIndex = 99 // 删除期间数组大幅变短：越界钳到末尾
+    store.restoreTrash(store.data.trash[0].id)
+    expect(a.children.map((c) => c.title)).toEqual(['一', '二'])
+
+    store.removeChild(a.id, a.children[0].id)
+    delete store.data.trash[0].originIndex // 旧版回收站条目未记录序位
+    store.restoreTrash(store.data.trash[0].id)
+    expect(a.children.map((c) => c.title)).toEqual(['二', '一'])
+  })
+
   it('deletes single entry and empties trash', () => {
     const a = store.createArticle('一号')
     store.deleteArticle(a.id)

@@ -28,4 +28,19 @@ describe('relations csv dark line roundtrip', () => {
     expect(data.persons[0]).toMatchObject({ name: '张三', x: 100, y: 100 })
     expect(data.edges[0]).toMatchObject({ from: '张三', to: '李四', label: '师徒', hidden: false })
   })
+
+  it('exports and restores the graph title column', () => {
+    const csv = relationsToCsv({ ...rel, title: '人物关系测试用' })
+    expect(csv).toContain('图谱标题')
+    expect(csv).toContain('人物关系测试用')
+    const data = parseRelationsTable(parseTableText(csv))
+    expect(data.title).toBe('人物关系测试用')
+    // 无标题的图谱 → 列值回落默认名，往返后仍非空
+    const csvDefault = relationsToCsv(rel)
+    expect(parseRelationsTable(parseTableText(csvDefault)).title).toBe('人物关系')
+    // 旧版 CSV（无「图谱标题」列）→ 空标题，导入方回落默认名
+    const legacy =
+      '人物名称,备注,人物小传,阵营,关系对象,关系描述,暗线,X 坐标,Y 坐标\n张三,,,,李四,师徒,是,100,100\n'
+    expect(parseRelationsTable(parseTableText(legacy)).title).toBe('')
+  })
 })

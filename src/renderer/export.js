@@ -313,19 +313,33 @@ function chaptersToSections(docs, prefixTitle) {
 }
 
 // 人物关系表格：RTF 与 CSV 共用同一结构，保证两种格式内容一致；
+// CSV 额外携带「图谱标题」列（withGraphTitle）供导入还原图谱名，RTF 分节标题已含图谱名不重复；
 // 附带人物画布坐标（X/Y 坐标列），导入时可还原人物在关系图中的原有位置；
 // 「暗线」列标明关系线开关状态（是/否），导入时恢复暗线设定
-function relationsRows(rel) {
+function relationsRows(rel, withGraphTitle = false) {
   const factionNamesOf = (p) =>
     (p.factionIds || (p.factionId ? [p.factionId] : []))
       .map((id) => (rel.factions || []).find((f) => f.id === id)?.name)
       .filter(Boolean)
       .join('/')
   const nameOf = (id) => (rel.persons || []).find((p) => p.id === id)?.name || '（未命名）'
-  const headers = ['人物名称', '备注', '人物小传', '阵营', '关系对象', '关系描述', '暗线', 'X 坐标', 'Y 坐标']
+  const graphTitle = rel.title || '人物关系'
+  const headers = [
+    ...(withGraphTitle ? ['图谱标题'] : []),
+    '人物名称',
+    '备注',
+    '人物小传',
+    '阵营',
+    '关系对象',
+    '关系描述',
+    '暗线',
+    'X 坐标',
+    'Y 坐标'
+  ]
   const rows = []
   for (const p of rel.persons || []) {
     rows.push([
+      ...(withGraphTitle ? [graphTitle] : []),
       p.name || '（未命名）',
       p.note || '',
       p.bio || '',
@@ -338,7 +352,18 @@ function relationsRows(rel) {
     ])
   }
   for (const e of rel.edges || []) {
-    rows.push([nameOf(e.from), '', '', '', nameOf(e.to), e.label || '', e.isHidden ? '是' : '否', '', ''])
+    rows.push([
+      ...(withGraphTitle ? [graphTitle] : []),
+      nameOf(e.from),
+      '',
+      '',
+      '',
+      nameOf(e.to),
+      e.label || '',
+      e.isHidden ? '是' : '否',
+      '',
+      ''
+    ])
   }
   return { headers, rows }
 }
@@ -550,7 +575,9 @@ export function buildRelationsSvg(rel) {
   const H = Math.round(y1 - y0)
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x0} ${y0} ${W} ${H}" width="${W}" height="${H}">`, // nosemgrep: html-in-template-string
+    // 图谱标题随根节点 data-ws-title 携带：导入还原图谱名，避免一律回落默认名
+    //（时间轴导入的人物兜底匹配依赖图谱原标题）
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x0} ${y0} ${W} ${H}" width="${W}" height="${H}" data-ws-title="${escXml(rel.title || '人物关系')}">`, // nosemgrep: html-in-template-string
     `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#94a3b8"></path></marker></defs>`,
     `<rect x="${x0}" y="${y0}" width="${W}" height="${H}" fill="#ffffff"></rect>`, // nosemgrep: html-in-template-string
     `<text x="${x1 - 12}" y="${y0 + 22}" text-anchor="end" font-size="13" font-weight="bold" fill="#1f2937">${escXml(rel.title || '人物关系')}</text>`, // nosemgrep: html-in-template-string
@@ -815,7 +842,7 @@ function csvTable(headers, rows) {
 }
 
 export function relationsToCsv(rel) {
-  const { headers, rows } = relationsRows(rel)
+  const { headers, rows } = relationsRows(rel, true)
   return csvTable(headers, rows)
 }
 
@@ -923,6 +950,7 @@ function parseCoord(v) {
 
 export function parseRelationsTable(t) {
   const { headers, rows } = t
+  const iGraph = headerIndex(headers, [/图谱标题/, /^图谱$/])
   const iName = headerIndex(headers, [/人物名称/, /^人物$/, /名称/])
   if (iName < 0) return null
   const iNote = headerIndex(headers, [/备注/])
@@ -933,6 +961,17 @@ export function parseRelationsTable(t) {
   const iDark = headerIndex(headers, [/暗线/])
   const iX = headerIndex(headers, [/^x\s*坐标$/i])
   const iY = headerIndex(headers, [/^y\s*坐标$/i])
+  // 图谱标题：取首个非空单元格（同一张表内应一致）；旧版 CSV 无此列 → 空串，导入方回落默认名
+  let title = ''
+  if (iGraph >= 0) {
+    for (const r of rows) {
+      const v = (r[iGraph] || '').trim()
+      if (v) {
+        title = v
+        break
+      }
+    }
+  }
   const persons = []
   const edges = []
   const seen = new Set()
@@ -962,7 +1001,7 @@ export function parseRelationsTable(t) {
       edges.push({ from: name, to, label: iLabel >= 0 ? (r[iLabel] || '').trim() : '', hidden: dark })
     }
   }
-  return { persons, edges }
+  return { persons, edges, title }
 }
 
 export function parseTimelineTable(t) {
@@ -1032,6 +1071,8 @@ function svgNum(el, attr) {
 export function parseRelationsSvg(svgText) {
   const doc = parseSvgDoc(svgText)
   if (!doc) return null
+  // 图谱标题：新版导出挂 data-ws-title；旧版导出无属性 → 空串，导入方回落默认名
+  const graphTitle = (doc.querySelector('svg')?.getAttribute('data-ws-title') || '').trim()
   const persons = []
   const centers = []
   for (const g of doc.querySelectorAll('g')) {
@@ -1114,7 +1155,7 @@ export function parseRelationsSvg(svgText) {
       pending = null
     }
   }
-  return { persons, edges, darkMissing }
+  return { persons, edges, darkMissing, title: graphTitle }
 }
 
 // 时间轴 SVG → [{ title, segments, branches? }]（一个文件对应一个时间轴）：

@@ -234,15 +234,16 @@ const edgePaths = computed(() =>
 )
 
 // 画布可见边 + 选中变暗标记：显示隐藏线开关关闭时整体过滤暗线；
-// 选中人物后，与其无直接连线的边标记 dim（暗线边计入关联，作者始终可见其连线）
+// 选中人物后，非其发起（from ≠ 本人）的边标记 dim（含指向本人的线，与人物摘要单向口径一致）；
+// 暗线边计入发起关联，作者始终可见其连线
 const visibleEdgePaths = computed(() => {
   const pid = selectedPerson.value
   return edgePaths.value
     .filter((item) => showHiddenLines.value || !item.e.isHidden)
-    .map((item) => ({ ...item, dim: pid ? item.e.from !== pid && item.e.to !== pid : false }))
+    .map((item) => ({ ...item, dim: pid ? item.e.from !== pid : false }))
 })
 
-// 选中人物时需变暗的人物节点集合：无直接连线的人物；开关关闭的暗线边不计入关联，
+// 选中人物时需变暗的人物节点集合：非其发起连线对端的人物；开关关闭的暗线边不计入发起关联，
 // 与画布实际渲染的内容保持一致（看不见的线不产生视觉关联）
 const dimPersonIds = computed(() => {
   const pid = selectedPerson.value
@@ -251,7 +252,6 @@ const dimPersonIds = computed(() => {
   for (const e of props.rel.edges) {
     if (e.isHidden && !showHiddenLines.value) continue
     if (e.from === pid) related.add(e.to)
-    else if (e.to === pid) related.add(e.from)
   }
   return new Set(props.rel.persons.filter((p) => !related.has(p.id)).map((p) => p.id))
 })
@@ -263,9 +263,16 @@ const revealSegOptions = computed(() => {
   return tl ? tl.segments : []
 })
 
+// ---------- 同图谱重名检测：人物 / 阵营名唯一（比对去首尾空格，与存储口径一致） ----------
+// 新建输入撞重名：输入框红边框 + 下方红色小字提示 + 添加按钮禁用
+const newNameDup = computed(() => {
+  const n = newName.value.trim()
+  return !!n && props.rel.persons.some((p) => p.name === n)
+})
+
 function addPerson() {
   const name = newName.value.trim()
-  if (!name) return
+  if (!name || newNameDup.value) return
   const p = store.addPerson(props.article.id, props.rel.id, name)
   newName.value = ''
   if (p) {
@@ -276,7 +283,13 @@ function addPerson() {
   }
 }
 
+const newFactionDup = computed(() => {
+  const n = newFactionName.value.trim()
+  return !!n && props.rel.factions.some((f) => f.name === n)
+})
+
 function addFaction() {
+  if (newFactionDup.value) return
   const f = store.addFaction(props.article.id, props.rel.id, newFactionName.value.trim())
   newFactionName.value = ''
   if (f) {
@@ -405,15 +418,33 @@ function startEditPerson(p) {
   originPersonId.value = null
 }
 
-function savePerson() {
+// 编辑人物改名撞重名（排除自身：改回原名不算重名）：红框提示 + 保存按钮禁用
+const pDraftNameDup = computed(() => {
+  const n = pDraft.name.trim()
+  const pid = selectedPerson.value
+  return !!n && !!pid && props.rel.persons.some((p) => p.id !== pid && p.name === n)
+})
+
+// 保存人物草稿：撞重名时——手动保存（按钮 / 回车）直接拦截，面板保持打开由红框提示；
+// 自动提交（commitEditingDrafts，切换选中前落库）放弃改名、其余字段照常保存，避免小传等编辑丢失
+function savePerson(auto = false) {
   const p = personById(selectedPerson.value)
   if (p) {
-    store.updatePerson(props.article.id, props.rel.id, p.id, {
-      name: pDraft.name.trim(),
-      note: pDraft.note.trim(),
-      bio: pDraft.bio,
-      factionIds: [...pDraft.factionIds]
-    })
+    if (pDraftNameDup.value) {
+      if (!auto) return
+      store.updatePerson(props.article.id, props.rel.id, p.id, {
+        note: pDraft.note.trim(),
+        bio: pDraft.bio,
+        factionIds: [...pDraft.factionIds]
+      })
+    } else {
+      store.updatePerson(props.article.id, props.rel.id, p.id, {
+        name: pDraft.name.trim(),
+        note: pDraft.note.trim(),
+        bio: pDraft.bio,
+        factionIds: [...pDraft.factionIds]
+      })
+    }
   }
   personEditing.value = false
 }
@@ -444,17 +475,33 @@ function startEditFaction(f) {
   fDraft.color = f.color
 }
 
-function saveFaction() {
+// 编辑阵营改名撞重名（排除自身）：与人物编辑同规则
+const fDraftNameDup = computed(() => {
+  const n = fDraft.name.trim()
+  const fid = factionView.value
+  return !!n && !!fid && props.rel.factions.some((f) => f.id !== fid && f.name === n)
+})
+
+// 保存阵营草稿：撞重名时手动保存拦截、自动提交放弃改名（同 savePerson）
+function saveFaction(auto = false) {
   const f = factionById(factionView.value)
-  if (f) store.updateFaction(props.article.id, props.rel.id, f.id, { ...fDraft })
+  if (f) {
+    if (fDraftNameDup.value) {
+      if (!auto) return
+      store.updateFaction(props.article.id, props.rel.id, f.id, { desc: fDraft.desc, color: fDraft.color })
+    } else {
+      store.updateFaction(props.article.id, props.rel.id, f.id, { ...fDraft })
+    }
+  }
   factionEditing.value = false
 }
 
 // 面板草稿自动提交：拖动/点选节点、点击空白画布、选中关系线或阵营标签都会关闭或切换
-// 编辑面板，先把未保存的人物草稿（小传、阵营勾选）与阵营草稿落库，避免静默丢失
+// 编辑面板，先把未保存的人物草稿（小传、阵营勾选）与阵营草稿落库，避免静默丢失；
+// 改名撞重名时按自动提交规则处理（放弃改名、其余字段照常落库）
 function commitEditingDrafts() {
-  if (personEditing.value) savePerson()
-  if (factionEditing.value) saveFaction()
+  if (personEditing.value) savePerson(true)
+  if (factionEditing.value) saveFaction(true)
 }
 
 async function removeFactionSel() {
@@ -582,16 +629,17 @@ const personTimelineItems = computed(() => {
   return items
 })
 
-// ---------- 关系图谱摘要：汇总当前人物的直接关系连线，每条关系独立一行 ----------
-// 边仅存在于其所属关系图谱内；对方人物按画布人物顺序排列，缺失/未命名时占位展示。
+// ---------- 关系图谱摘要：汇总当前人物发起的连线（from = 本人），每条关系独立一行 ----------
+// 对方指向本人的关系（to = 本人）不在本面板显示，在对方面板中查看；
+// 对方人物按画布人物顺序排列，缺失/未命名时占位展示。
 // 行内携带边引用（isHidden / secretNote / revealRef）与解析后的公开节点信息
 const personRelations = computed(() => {
   const pid = selectedPerson.value
   if (!pid) return []
   const rows = []
   for (const e of props.rel.edges) {
-    if (e.from !== pid && e.to !== pid) continue
-    const otherId = e.from === pid ? e.to : e.from
+    if (e.from !== pid) continue
+    const otherId = e.to
     const idx = props.rel.persons.findIndex((p) => p.id === otherId)
     const reveal = resolveRevealItem(e)
     rows.push({
@@ -717,8 +765,11 @@ function floatUp() {
 <template>
   <div class="rel-root">
   <div class="rel-toolbar">
-    <input v-model="newName" placeholder="人物名称" @keyup.enter="addPerson" />
-    <button class="btn small" @click="addPerson">+ 添加人物</button>
+    <span class="add-box">
+      <input v-model="newName" :class="{ dup: newNameDup }" placeholder="人物名称" @keyup.enter="addPerson" />
+      <button class="btn small" :disabled="newNameDup" @click="addPerson">+ 添加人物</button>
+      <span v-if="newNameDup" class="dup-hint">该图谱已有人物同名</span>
+    </span>
     <span class="search-box">
       <input
         v-model="searchName"
@@ -745,8 +796,11 @@ function floatUp() {
         </div>
       </div>
     </span>
-    <input v-model="newFactionName" placeholder="阵营名称" @keyup.enter="addFaction" />
-    <button class="btn small" @click="addFaction">+ 添加阵营</button>
+    <span class="add-box">
+      <input v-model="newFactionName" :class="{ dup: newFactionDup }" placeholder="阵营名称" @keyup.enter="addFaction" />
+      <button class="btn small" :disabled="newFactionDup" @click="addFaction">+ 添加阵营</button>
+      <span v-if="newFactionDup" class="dup-hint">该图谱已有阵营同名</span>
+    </span>
     <label class="hidden-lines-toggle" title="切换暗线在画布上的显示：关闭后以普通读者视角检查信息差">
       <input type="checkbox" v-model="showHiddenLines" />
       显示隐藏线
@@ -790,9 +844,10 @@ function floatUp() {
 
   <div v-if="personEditing" class="rel-form person-form">
     <div class="pf-row">
-      <input v-model="pDraft.name" placeholder="人物名称" @keyup.enter="savePerson" />
+      <input v-model="pDraft.name" :class="{ dup: pDraftNameDup }" placeholder="人物名称" @keyup.enter="savePerson()" />
       <input v-model="pDraft.note" placeholder="备注（可选）" />
     </div>
+    <div v-if="pDraftNameDup" class="dup-hint-block">该图谱已有人物同名</div>
     <div class="pf-factions">
       <span class="pv-label">所属阵营（可多选，首选第一阵营外圈显示、次选第二阵营内圈显示）</span>
       <label v-for="f in rel.factions" :key="f.id" class="pf-faction-check">
@@ -803,7 +858,7 @@ function floatUp() {
     </div>
     <textarea v-model="pDraft.bio" class="pf-bio" placeholder="人物小传：出身、经历、性格……"></textarea>
     <div class="pf-actions">
-      <button class="btn small primary" @click="savePerson">保存</button>
+      <button class="btn small primary" :disabled="pDraftNameDup" @click="savePerson()">保存</button>
       <button class="btn small" @click="personEditing = false">取消</button>
     </div>
   </div>
@@ -943,7 +998,7 @@ function floatUp() {
 
   <div v-if="factionEditing" class="rel-form person-form">
     <div class="pf-row">
-      <input v-model="fDraft.name" placeholder="阵营名称" @keyup.enter="saveFaction" />
+      <input v-model="fDraft.name" :class="{ dup: fDraftNameDup }" placeholder="阵营名称" @keyup.enter="saveFaction()" />
       <div class="swatches">
         <i
           v-for="c in FACTION_COLORS"
@@ -955,9 +1010,10 @@ function floatUp() {
         ></i>
       </div>
     </div>
+    <div v-if="fDraftNameDup" class="dup-hint-block">该图谱已有阵营同名</div>
     <textarea v-model="fDraft.desc" class="pf-bio" placeholder="阵营描述：立场、目标、势力范围……"></textarea>
     <div class="pf-actions">
-      <button class="btn small primary" @click="saveFaction">保存</button>
+      <button class="btn small primary" :disabled="fDraftNameDup" @click="saveFaction()">保存</button>
       <button class="btn small" @click="factionEditing = false">取消</button>
     </div>
   </div>
@@ -1127,6 +1183,22 @@ function floatUp() {
   white-space: nowrap;
 }
 .search-more { padding: 4px 8px; }
+
+/* ---------- 同图谱重名提示：输入框红边框 + 下方红色小字 ---------- */
+/* 工具栏内的提示行用绝对定位（仿搜索下拉），不挤占工具栏行高 */
+.add-box { position: relative; display: inline-flex; align-items: center; gap: 8px; }
+input.dup { border-color: var(--danger); }
+.dup-hint {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  color: var(--danger);
+  font-size: 11px;
+  white-space: nowrap;
+  z-index: 70;
+}
+/* 编辑表单内的提示行为常规块级，随表单布局排布 */
+.dup-hint-block { color: var(--danger); font-size: 11px; }
 .ring-tag {
   font-size: 10px;
   line-height: 1.4;

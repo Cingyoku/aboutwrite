@@ -461,7 +461,9 @@ export const store = reactive({
     }
   },
 
-  // 恢复回收站条目；章节所属文章已被彻底删除时返回 null（无法恢复）
+  // 恢复回收站条目；章节所属文章已被彻底删除时返回 null（无法恢复）。
+  // 子项插回删除时记录的原序位（originIndex）：删除期间数组变短时取末尾；
+  // 旧版回收站条目未记录序位则维持原行为追加到末尾
   restoreTrash(entryId) {
     const t = (this.data.trash || []).find((x) => x.id === entryId)
     if (!t) return null
@@ -473,7 +475,10 @@ export const store = reactive({
     } else {
       const a = this.data.articles.find((x) => x.id === t.articleId)
       if (!a) return null
-      a.children.push(t.item)
+      const at = Number.isInteger(t.originIndex)
+        ? Math.max(0, Math.min(t.originIndex, a.children.length))
+        : a.children.length
+      a.children.splice(at, 0, t.item)
       a.updatedAt = Date.now()
     }
     this.data.trash = this.data.trash.filter((x) => x.id !== entryId)
@@ -617,12 +622,35 @@ export const store = reactive({
     a.children.splice(idx, 1)
     if (child.type === 'doc') cleanDocReferences(a, childId)
     if (child.type === 'relations') cleanRelationsReferences(a, childId)
-    this.moveToTrash('child', child, { articleId: a.id, articleTitle: a.title })
+    // originIndex：删除时的 children 序位，恢复时插回原位（章节 / 时间轴 / 人物关系通用）
+    this.moveToTrash('child', child, { articleId: a.id, articleTitle: a.title, originIndex: idx })
     this.touch()
   },
 
   childById(article, childId) {
     return article?.children.find((c) => c.id === childId) || null
+  },
+
+  // 目录拖拽排序：把章节移到「第 pos 个章节」的序位（pos 为移除该章节后的章节序，0 起），
+  // 只重排章节之间的相对顺序，children 里的时间轴 / 人物关系子项位置不动
+  moveDoc(articleId, docId, pos) {
+    const a = this.data.articles.find((x) => x.id === articleId)
+    if (!a) return
+    const idx = a.children.findIndex((c) => c.id === docId)
+    if (idx < 0 || a.children[idx].type !== 'doc') return
+    const [item] = a.children.splice(idx, 1)
+    const docs = a.children.filter((c) => c.type === 'doc')
+    const p = Math.max(0, Math.min(pos, docs.length))
+    // 插入点：p=0 时插到第一个章节之前；否则插到第 p-1 个章节之后
+    let at
+    if (p === 0) {
+      const first = a.children.findIndex((c) => c.type === 'doc')
+      at = first < 0 ? a.children.length : first
+    } else {
+      at = a.children.findIndex((c) => c.id === docs[p - 1].id) + 1
+    }
+    a.children.splice(at, 0, item)
+    this.touch()
   },
 
   updateDocFormat(articleId, patch) {
@@ -843,6 +871,8 @@ export const store = reactive({
     const a = this.data.articles.find((x) => x.id === articleId)
     const rel = a?.children.find((c) => c.id === relationsId)
     if (!rel) return null
+    // 同图谱人物名唯一兜底：与现有任一人物同名时拒绝创建（UI 已红框提示，此处防其他调用路径）
+    if (name && rel.persons.some((x) => x.name === name)) return null
     const i = rel.persons.length
     const p = { id: uid(), name, note: '', bio: '', factionIds: [], factionId: null, x: 70 + (i % 7) * 78, y: 55 + Math.floor(i / 7) * 100 }
     rel.persons.push(p)
@@ -885,9 +915,12 @@ export const store = reactive({
     const a = this.data.articles.find((x) => x.id === articleId)
     const rel = a?.children.find((c) => c.id === relationsId)
     if (!rel) return null
+    // 同图谱阵营名唯一兜底：按生效名（空名默认「未命名阵营」）比对，重名拒绝创建
+    const eff = name || '未命名阵营'
+    if (rel.factions.some((x) => x.name === eff)) return null
     const f = {
       id: uid(),
-      name: name || '未命名阵营',
+      name: eff,
       desc: '',
       color: FACTION_COLORS[rel.factions.length % FACTION_COLORS.length]
     }
@@ -999,12 +1032,20 @@ export const store = reactive({
     this.back()
   },
 
-  // 导入人物关系：{ persons: [{name, note, bio, x, y, factions:[名称]}], edges: [{from,to,label}] }（名称均为文本）
+  // 导入人物关系：{ persons: [{name, note, bio, x, y, factions:[名称]}], edges: [{from,to,label}], title? }（名称均为文本）
   // persons 的 x/y 为导出时记录的画布坐标，导入时还原原有布局；旧文件无坐标则按网格排布
-  importRelations(articleId, data, title = '人物关系') {
+  // title 来自导出携带的图谱标题（SVG data-ws-title / CSV「图谱标题」列），空值回落默认「人物关系」
+  importRelations(articleId, data, title = '') {
     const a = this.data.articles.find((x) => x.id === articleId)
     if (!a) return null
-    const child = { id: uid(), type: 'relations', title, persons: [], edges: [], factions: [] }
+    const child = {
+      id: uid(),
+      type: 'relations',
+      title: (typeof title === 'string' ? title : '').trim() || '人物关系',
+      persons: [],
+      edges: [],
+      factions: []
+    }
     const factionByName = new Map()
     let fi = 0
     for (const p of data.persons) {
